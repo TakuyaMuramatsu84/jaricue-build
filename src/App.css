@@ -1,0 +1,1535 @@
+/* Windows desktop tool layout: menu bar, toolbar, dense data grid,
+   property inspector, status bar. Cool-neutral dark tokens (2026-08-19
+   refresh — moved off flat Fluent grays toward a broadcast/console-software
+   feel: tonal layering via oklch instead of flat single grays, harmonious
+   state colors sharing lightness/chroma across hues. Radii stay tight —
+   large soft corners read as "AI-generated" per direct user feedback while
+   iterating on this palette; keep --r/--r-card small). */
+
+:root {
+  --bg: oklch(18% 0.010 250);
+  --chrome: oklch(21% 0.012 250);
+  --layer: oklch(21% 0.012 250);
+  --layer-alt: oklch(24.5% 0.014 250);
+
+  --control: oklch(27% 0.014 250);
+  --control-hover: oklch(31% 0.016 250);
+  --control-press: oklch(21% 0.012 250);
+  --input: oklch(15% 0.010 250);
+
+  --stroke: oklch(100% 0 0 / 0.07);
+  --stroke-strong: oklch(100% 0 0 / 0.13);
+  --divider: oklch(100% 0 0 / 0.09);
+
+  --text: oklch(97% 0.004 250);
+  --text-2: oklch(97% 0.004 250 / 0.76);
+  --text-3: oklch(97% 0.004 250 / 0.52);
+  --text-disabled: oklch(97% 0.004 250 / 0.32);
+
+  --accent: oklch(78% 0.135 224);
+  --accent-hover: oklch(73% 0.145 224);
+  --accent-press: oklch(66% 0.145 224);
+  --accent-soft: oklch(78% 0.135 224 / 0.14);
+  --on-accent: oklch(16% 0.03 224);
+
+  /* Same lightness/chroma as --accent, hue rotated — a deliberately
+     harmonious family rather than four unrelated colors. */
+  --success: oklch(78% 0.135 152);
+  --caution: oklch(80% 0.135 92);
+  --critical: oklch(78% 0.135 20);
+
+  /* Text sitting directly on a solid success/caution/critical fill (badges,
+     the play button while a cue is live) needs a dark, not light, foreground —
+     these were previously re-derived ad hoc at each use site. */
+  --on-success: oklch(16% 0.03 152);
+  --on-caution: oklch(18% 0.03 92);
+  --on-critical: oklch(16% 0.04 20);
+
+  --r: 4px;
+  --r-card: 7px;
+  /* Pad/keyboard-mode tiles get one step more roundness than ordinary
+     controls — enough to read as a distinct "trigger tile" shape without
+     tipping into the soft, generic-AI-app look a bigger radius gave it. */
+  --r-tile: 6px;
+
+  /* Windows faces first, then the macOS pair — on Windows the Segoe entries
+     match before -apple-system is ever reached, so the look there is unchanged. */
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", Meiryo, -apple-system,
+    "Hiragino Sans", system-ui, sans-serif;
+  font-size: 13px;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+  user-select: none;
+  line-height: 18px;
+}
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+input[type="text"], input[type="number"] {
+  height: 26px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--input);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  padding: 2px 7px;
+  min-width: 0;
+}
+input[type="text"]:focus, input[type="number"]:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+input::placeholder { color: var(--text-3); }
+
+select {
+  height: 28px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--control);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  padding: 2px 8px;
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 2px;
+  outline: none;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 3px solid var(--bg);
+  cursor: pointer;
+}
+
+input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--control);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  padding: 0 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover:not(:disabled) { background: var(--control-hover); }
+.btn:disabled { color: var(--text-disabled); cursor: default; }
+
+.btn-accent { background: var(--accent); border-color: transparent; color: var(--on-accent); font-weight: 600; }
+.btn-accent:hover:not(:disabled) { background: var(--accent-hover); }
+
+.btn-ghost { background: transparent; border-color: var(--stroke); }
+.btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.05); }
+.btn-ghost.danger:hover:not(:disabled) { color: var(--critical); }
+.btn-ghost.tiny { height: 26px; padding: 0 10px; font-size: 12px; }
+
+.app { display: flex; flex-direction: column; height: 100vh; }
+
+/* ---------- menu bar ---------- */
+
+.menubar {
+  display: flex;
+  align-items: stretch;
+  height: 30px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--divider);
+  flex-shrink: 0;
+  padding: 0 4px;
+}
+.menu { position: relative; display: flex; }
+.menu-title {
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-2);
+  background: transparent;
+  border: none;
+  padding: 0 11px;
+  cursor: pointer;
+}
+.menu-title:hover, .menu-title.open { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+
+.menu-popup {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 100;
+  min-width: 230px;
+  padding: 4px;
+  background: var(--layer-alt);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r-card);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+  height: 30px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-radius: var(--r);
+  padding: 0 10px;
+  cursor: pointer;
+  text-align: left;
+}
+.menu-item:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
+.menu-item:disabled { color: var(--text-disabled); cursor: default; }
+.menu-shortcut { font-size: 12px; color: var(--text-3); }
+
+/* Two independent click targets in one row, so it can't be a single <button> —
+   padding moves onto each child instead of the row itself. */
+.menu-item-toggle { padding: 0; gap: 2px; }
+.menu-item-toggle-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 100%;
+  padding: 0 10px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-radius: var(--r);
+  cursor: pointer;
+  text-align: left;
+}
+.menu-item-toggle-btn:hover { background: rgba(255, 255, 255, 0.06); }
+.menu-toggle-state { font-size: 12px; color: var(--text-3); }
+.menu-toggle-state.on { color: var(--accent); }
+
+.menu-gear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 100%;
+  flex-shrink: 0;
+  color: var(--text-3);
+  background: transparent;
+  border: none;
+  border-radius: var(--r);
+  cursor: pointer;
+}
+.menu-gear:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+.menu-sep { height: 1px; background: var(--divider); margin: 4px 8px; }
+
+.menubar-title {
+  display: flex;
+  align-items: center;
+  margin-left: 16px;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.menubar-modes { display: flex; align-items: center; gap: 2px; margin-left: auto; padding: 3px 0; }
+.mode-tab {
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-2);
+  background: transparent;
+  border: none;
+  border-radius: var(--r);
+  padding: 0 14px;
+  height: 24px;
+  cursor: pointer;
+}
+.mode-tab:hover { background: rgba(255, 255, 255, 0.06); }
+.mode-tab.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+
+/* ---------- toolbar ---------- */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 0 6px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--divider);
+  flex-shrink: 0;
+}
+.tool {
+  height: 28px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  padding: 0 10px;
+  cursor: pointer;
+}
+.tool:hover:not(:disabled) { background: var(--control); border-color: var(--stroke); }
+.tool:active:not(:disabled) { background: var(--control-press); }
+.tool:disabled { color: var(--text-disabled); cursor: default; }
+.tool-sep { width: 1px; height: 18px; background: var(--divider); margin: 0 5px; }
+.tool-icon { width: 28px; padding: 0; font-size: 14px; }
+
+/* ---------- workspace ---------- */
+
+.workspace { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+
+.splitter {
+  height: 4px;
+  flex-shrink: 0;
+  background: var(--divider);
+  cursor: row-resize;
+}
+.splitter:hover { background: var(--accent); }
+
+/* Shrinkable as a last resort: the height set in JS is the intent, but on a
+   very short window the cue list above must not be starved to zero. */
+.inspector-host { flex-shrink: 1; min-height: 0; display: flex; }
+
+/* ---------- data grid ---------- */
+
+.grid-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  /* A flex item defaults to min-height:auto, which would refuse to shrink below
+     its rows' full height and stop .grid-body's overflow-y:auto ever kicking
+     in. An explicit floor replaces that: small enough to still allow scrolling,
+     but never zero — behind a tall inspector on a short window the list would
+     otherwise collapse entirely, with no rows visible and nothing to scroll. */
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--bg);
+}
+.grid-pane.drag-over::after {
+  content: "ドロップして追加";
+  position: absolute;
+  inset: 6px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--accent);
+  border-radius: var(--r);
+  background: var(--accent-soft);
+  font-size: 14px;
+  pointer-events: none;
+}
+
+.grid-header, .grid-row {
+  display: grid;
+  /* Title is capped rather than absorbing all slack: the trailing 1fr keeps the
+     data columns packed together instead of stranding them at the right edge. */
+  grid-template-columns: 28px 14px 40px minmax(160px, 420px) 60px 74px 50px 54px 100px 60px 1fr;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+}
+
+.grid-header {
+  height: 26px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-3);
+  background: var(--chrome);
+  border-bottom: 1px solid var(--divider);
+}
+
+.grid-body { flex: 1; overflow-y: auto; }
+
+.grid-row {
+  position: relative;
+  height: 28px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+  cursor: default;
+  overflow: hidden;
+}
+.grid-row:hover { background: rgba(255, 255, 255, 0.04); }
+.grid-row.selected { background: var(--accent-soft); }
+.grid-row.playing { background: oklch(78% 0.135 152 / 0.1); }
+.grid-row.paused { background: oklch(80% 0.135 92 / 0.09); }
+.grid-row.selected.playing { background: oklch(78% 0.135 152 / 0.16); }
+.grid-row.is-next { box-shadow: inset 2px 0 0 var(--accent); }
+
+.grid-row.missing { background: oklch(78% 0.135 20 / 0.1); }
+.grid-row.missing .col-title { color: var(--critical); }
+.missing-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--critical);
+  color: var(--on-critical);
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+/* A shortcut row is a second button for a cue already in the sheet, not a
+   sound of its own — dim and marked so it never reads as a duplicate import. */
+.shortcut-mark { margin-right: 5px; color: var(--text-3); font-size: 12px; }
+.grid-row .shortcut-mark ~ * { color: var(--text-2); }
+.pad-shortcut-mark { font-size: 12px; opacity: .7; }
+
+.grid-row.dragging { opacity: .4; }
+.grid-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.grid-row.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.grid-row.is-next.drop-before { box-shadow: inset 2px 0 0 var(--accent), inset 0 2px 0 var(--accent); }
+
+/* Must out-specify `.grid-row > *` below, or the bar becomes a grid item
+   and shifts every column one track to the right. */
+.grid-row > .row-progress {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: oklch(78% 0.135 152 / 0.12);
+  pointer-events: none;
+  transition: width .1s linear;
+}
+
+.grid-row > span { position: relative; }
+
+.col-play { display: flex; }
+.col-tag { display: flex; align-items: center; justify-content: center; }
+.tag-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.col-no { text-align: right; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.col-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-time, .col-fade, .col-pad, .col-db {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.col-loop { text-align: center; color: var(--success); }
+.grid-header .col-loop { color: var(--text-3); }
+.col-action { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grid-row .dim { color: var(--text-3); }
+
+.play-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 9px;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  cursor: pointer;
+  padding: 0;
+}
+.play-btn:hover { background: var(--control-hover); color: var(--text); }
+.grid-row.playing .play-btn { background: var(--success); border-color: transparent; color: var(--on-success); }
+.grid-row.paused .play-btn { background: var(--caution); border-color: transparent; color: var(--on-caution); }
+
+.grid-empty { padding: 40px 16px; text-align: center; color: var(--text-3); }
+
+/* ---------- inspector (property grid) ---------- */
+
+.inspector {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--chrome);
+}
+.inspector-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+}
+
+.inspector-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--divider);
+  flex-shrink: 0;
+}
+.inspector-no { font-size: 12px; color: var(--text-3); flex-shrink: 0; }
+.inspector-title { width: 260px; flex-shrink: 0; font-weight: 600; }
+
+/* Not an input: a shortcut's name belongs to the cue it points at. */
+.inspector-shortcut-title {
+  width: 260px;
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector-shortcut-note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  color: var(--text-3);
+  line-height: 1.6;
+}
+
+.tag-swatches { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.tag-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  box-shadow: 0 0 0 1px var(--stroke-strong);
+}
+.tag-swatch.active { border-color: var(--text); }
+.tag-swatch-none {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--text-3), 0 0 0 1px transparent;
+  position: relative;
+}
+.tag-swatch-none::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  background: var(--text-3);
+  clip-path: polygon(0 45%, 100% 45%, 100% 55%, 0 55%);
+  transform: rotate(45deg);
+}
+.inspector-head-label { font-size: 12px; color: var(--text-3); flex-shrink: 0; }
+
+/* Audition controls, left of the scrubber. Same control chrome as the rest of
+   the inspector so they read as part of the panel, not a media player. */
+.inspector-transport { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.transport-btn {
+  height: 26px;
+  min-width: 30px;
+  padding: 0 7px;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-2);
+  background: var(--control);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  cursor: pointer;
+}
+.transport-btn-wide { font-size: 12px; padding: 0 10px; }
+.transport-btn:hover:not(:disabled) { background: var(--control-hover); color: var(--text); }
+.transport-btn:active:not(:disabled) { background: var(--control-press); }
+.transport-btn:disabled { color: var(--text-disabled); cursor: default; }
+
+/* Transport scrubber for whatever is sounding. Greyed rather than hidden when
+   nothing plays, so the header doesn't reflow as cues start and stop. */
+.inspector-seek {
+  flex: 1 1 480px;
+  min-width: 0;
+  max-width: 560px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+/* Hand-rolled rather than <input type="range">: see SeekBar's comment — a
+   native range fights the playhead re-rendering it mid-drag. */
+.seek-bar {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  cursor: pointer;
+  touch-action: none;
+}
+.seek-bar.disabled { opacity: .4; cursor: default; }
+.seek-bar-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 8px;
+  height: 4px;
+  background: var(--input);
+  border: 1px solid var(--stroke-strong);
+  border-radius: 3px;
+}
+.seek-bar-fill {
+  position: absolute;
+  left: 0;
+  top: 8px;
+  height: 4px;
+  background: var(--accent);
+  border-radius: 3px;
+}
+.seek-bar-thumb {
+  position: absolute;
+  top: 4px;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  background: var(--text);
+  border-radius: 50%;
+}
+.seek-bar.disabled .seek-bar-fill { background: var(--text-3); }
+.inspector-seek-time {
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  min-width: 44px;
+}
+.inspector-seek-total { color: var(--text-3); text-align: right; }
+
+/* Groups run side by side: the panel is wide and short down here. */
+.prop-cols {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+/* One grid per column, with the rows as `display: contents`, so every label in
+   a column shares a track sized to that column's longest label. A fixed label
+   width left a dead gap in columns whose labels are short. */
+.prop-col {
+  flex: 1 1 0;
+  min-width: 190px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-content: start;
+  border-right: 1px solid var(--divider);
+  overflow-y: auto;
+}
+.prop-col:last-child { border-right: none; }
+
+.prop-category {
+  grid-column: 1 / -1;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.035);
+  border-bottom: 1px solid var(--divider);
+}
+
+/* Rows dissolve into the column grid; the cells carry the row styling. */
+.prop-row { display: contents; }
+
+.prop-label,
+.prop-value {
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+}
+.prop-label { padding: 2px 10px 2px 10px; }
+.prop-value { padding: 2px 10px 2px 0; }
+
+/* Buttons take the whole column rather than sitting indented in the value
+   half, where they read as orphaned. */
+.prop-row-full > .prop-wide {
+  grid-column: 1 / -1;
+  width: auto;
+  margin: 5px 10px;
+}
+/* Label against the left edge, control against the right — the pair reads as a
+   settings row rather than floating together in the middle of the column. */
+.prop-label {
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.prop-value {
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+/* Grows toward the unit but stays short of the label, so the row reads as
+   label — field — unit rather than one edge-to-edge box. */
+.prop-value input[type="number"] { flex: 1; min-width: 0; max-width: 150px; text-align: right; }
+.prop-unit { font-size: 12px; color: var(--text-3); flex-shrink: 0; }
+.prop-static { color: var(--text); font-variant-numeric: tabular-nums; text-align: right; }
+
+.prop-file { gap: 4px; }
+.prop-filename {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  padding: 0 7px;
+  background: var(--input);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prop-browse, .prop-clear {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--control);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  cursor: pointer;
+  padding: 0;
+}
+.prop-browse:hover:not(:disabled), .prop-clear:hover:not(:disabled) { background: var(--control-hover); }
+.prop-browse:disabled, .prop-clear:disabled { color: var(--text-disabled); cursor: default; }
+
+.prop-slider { gap: 8px; }
+.prop-slider input[type="range"] { flex: 1; }
+.prop-num {
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  width: 42px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.prop-wide {
+  width: 100%;
+  height: 26px;
+  padding: 0 16px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--control);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  cursor: pointer;
+}
+.prop-wide:hover:not(:disabled) { background: var(--control-hover); }
+.prop-wide:disabled { color: var(--text-disabled); cursor: default; }
+
+.prop-padno { font-size: 12px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.prop-select { height: 26px; flex: 1; min-width: 0; font-size: 13px; }
+
+/* ---------- update banner ---------- */
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 14px;
+  flex-shrink: 0;
+}
+.update-banner-icon { font-size: 18px; line-height: 1; }
+.update-banner-text { flex: 1; min-width: 0; }
+.update-banner-text strong { font-weight: 700; }
+.update-banner-notes { color: var(--on-accent); opacity: 0.85; font-size: 13px; }
+.update-banner-install {
+  height: 32px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--on-accent);
+  border: none;
+  border-radius: var(--r);
+  padding: 0 16px;
+  cursor: pointer;
+}
+.update-banner-install:hover:not(:disabled) { opacity: 0.9; }
+.update-banner-install:disabled { cursor: default; opacity: 0.75; }
+.update-banner-dismiss {
+  height: 32px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--on-accent);
+  background: transparent;
+  border: 1px solid var(--on-accent);
+  border-radius: var(--r);
+  padding: 0 12px;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.update-banner-dismiss:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
+
+/* ---------- status bar ---------- */
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 24px;
+  padding: 0 10px;
+  background: var(--chrome);
+  border-top: 1px solid var(--divider);
+  font-size: 12px;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.status-sep { width: 1px; height: 12px; background: var(--divider); }
+.status-dim { color: var(--text-disabled); }
+.status-alert { color: var(--critical); font-weight: 600; }
+.status-output { display: flex; align-items: center; gap: 6px; }
+.status-output select {
+  height: 18px;
+  max-width: 220px;
+  padding: 0 6px;
+  font-size: 12px;
+  border-radius: var(--r);
+}
+.status-detect {
+  height: 18px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  padding: 0 7px;
+  cursor: pointer;
+}
+.status-detect:hover { background: rgba(255, 255, 255, 0.06); }
+.status-right { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.status-master { display: flex; align-items: center; gap: 7px; }
+.status-master input[type="range"] { width: 90px; }
+.status-db { font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
+
+/* ---------- pad panel ---------- */
+
+.pad-panel { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--bg); }
+.pad-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 38px;
+  padding: 0 10px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--divider);
+}
+.bank-row { display: flex; gap: 3px; }
+.bank {
+  min-width: 30px;
+  height: 26px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--control);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  cursor: pointer;
+}
+.bank:hover { background: var(--control-hover); }
+.bank.active { background: var(--accent); border-color: transparent; color: var(--on-accent); font-weight: 600; }
+.ontop { display: flex; align-items: center; gap: 7px; color: var(--text-2); cursor: pointer; }
+.pad-head .btn-ghost { margin-left: auto; }
+
+/* The status bar is hidden during a show, so the master fader lives here. */
+/* Held, not toggled, so it can't be left on by accident. Colour only while
+   it's actually down — an idle control here would compete with playback state. */
+.duck-hold {
+  height: 26px;
+  padding: 0 12px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--control);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.duck-hold:hover { color: var(--text); }
+.duck-hold.active {
+  color: var(--on-caution);
+  background: var(--caution);
+  border-color: var(--caution);
+}
+
+.pad-master {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.pad-master input[type="range"] { width: 120px; }
+.pad-master-value {
+  font-variant-numeric: tabular-nums;
+  min-width: 54px;
+  text-align: right;
+}
+
+/* Hold-to-exit: the fill only completes if the press is sustained. */
+.exit-hold {
+  position: relative;
+  height: 26px;
+  min-width: 190px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-3);
+  background: transparent;
+  border: 1px solid var(--stroke);
+  border-radius: var(--r);
+  padding: 0 12px;
+  cursor: pointer;
+  overflow: hidden;
+}
+.exit-hold:hover { color: var(--text-2); }
+.exit-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background: var(--critical);
+  opacity: .35;
+}
+.exit-hold.holding {
+  color: var(--text);
+  border-color: var(--critical);
+}
+.exit-hold.holding .exit-fill {
+  width: 100%;
+  transition: width 1s linear;
+}
+.exit-label { position: relative; }
+
+/* The operator watches only this panel during a show, so the upcoming cue and
+   its trigger live here rather than in the main window. */
+.next-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--divider);
+}
+.next-bar-info { flex: 1; min-width: 0; }
+
+.step-btn {
+  width: 190px;
+  height: 60px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-family: inherit;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: none;
+  border-radius: var(--r);
+  cursor: pointer;
+}
+.step-btn:hover:not(:disabled) { background: var(--accent-hover); }
+.step-btn:active:not(:disabled) { background: var(--accent-press); }
+.step-btn:disabled { background: var(--control); color: var(--text-disabled); cursor: default; }
+/* Briefly inert after a press so a double-tap can't undo the cue just started. */
+.step-btn.cooling { opacity: .5; }
+.step-btn-label { font-size: 22px; font-weight: 600; line-height: 26px; }
+.step-btn-key { font-size: 11px; opacity: .65; }
+.next-bar-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.next-bar-label { font-size: 12px; color: var(--text-3); flex-shrink: 0; }
+.next-bar-pad {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--r);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.next-bar-title {
+  font-size: 19px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pad-grid { flex: 1; display: grid; gap: 10px; padding: 18px; min-height: 0; }
+.pad-wrap { position: relative; }
+.pad {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 14px;
+  font-family: inherit;
+  text-align: left;
+  color: var(--text-disabled);
+  background: var(--layer);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-tile);
+  cursor: pointer;
+  overflow: hidden;
+}
+.pad.assigned { color: var(--text); background: var(--layer-alt); }
+.pad.assigned:hover { background: var(--control-hover); }
+.pad:disabled { cursor: default; }
+/* Only playback state colours a pad. Marking the upcoming cue here too was
+   read as "this one is playing", so the next cue is shown in the bar only.
+   The hover rules above must not win over this, or a playing pad greys out
+   under the cursor — hence the explicit :hover/:active variants.
+   The ring is an inset shadow rather than a thicker border so the pad's
+   contents don't shift by a pixel when playback starts. */
+.pad.status-playing,
+.pad.assigned.status-playing:hover,
+.pad.assigned.status-playing:active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text);
+}
+
+/* A fading cue is still sounding, so it keeps the playing colour but pulses —
+   otherwise it looks identical to one playing at full level. */
+.pad.status-playing.fading-out,
+.pad.assigned.status-playing.fading-out:hover {
+  animation: pad-fading 0.7s ease-in-out infinite;
+}
+/* Paused is idle, not urgent — the ordinary "assigned" look stays, and only
+   the small icon says the cue is holding. A wash of colour here would carry
+   the same weight as playback/warning states for a cue that's doing nothing. */
+.pad-pause-icon {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  font-size: 22px;
+  line-height: 1;
+  letter-spacing: 1px;
+  color: var(--caution);
+  opacity: .9;
+}
+/* Mid pause-fade the cue is still audible for a moment, so the icon blinks —
+   the pad's face otherwise gives no sign it hasn't gone fully silent yet. */
+.pad.fading-out .pad-pause-icon {
+  animation: pause-icon-blink 0.7s ease-in-out infinite;
+}
+
+/* Sits inline next to the pad number rather than floating in the corner —
+   the corner spot overlapped the number itself. Purely organizational (act,
+   scene, whatever the operator wants) — independent of playback state, so it
+   stays visible under every status colour. */
+.pad-num-row { display: flex; align-items: center; gap: 5px; }
+.pad-tag-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* Always present but dim, so a pad doesn't read as "has a hidden control" —
+   full opacity only on hover/focus, matching the restraint used for pad-num. */
+.pad-vol-btn {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: none;
+  border-radius: var(--r);
+  cursor: pointer;
+  opacity: .55;
+}
+.pad-vol-btn:hover, .pad-vol-btn:focus-visible { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+
+.pad-vol-popover {
+  position: absolute;
+  bottom: 38px;
+  right: 6px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--layer-alt);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r-card);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
+}
+/* Narrow cells (keyboard mode, 6 × 4) would push a right-anchored popover off
+   the left edge of the window, so the left half of each row opens rightward. */
+.pad-vol-popover.opens-right { right: auto; left: 6px; }
+.pad-vol-popover input[type="range"] { width: 110px; }
+.pad-vol-value {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  min-width: 50px;
+  text-align: right;
+}
+
+@keyframes pad-fading {
+  0%, 100% {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    background: var(--accent-soft);
+  }
+  50% {
+    border-color: var(--stroke);
+    box-shadow: inset 0 0 0 1px transparent;
+    background: var(--layer-alt);
+  }
+}
+
+@keyframes pause-icon-blink {
+  0%, 100% { opacity: .85; }
+  50% { opacity: .15; }
+}
+
+.pad-num { font-size: 12px; opacity: .6; font-variant-numeric: tabular-nums; }
+.pad-title { font-size: 14px; font-weight: 600; line-height: 18px; word-break: break-word; }
+.pad-kind { font-size: 12px; opacity: .65; }
+.pad-remaining { margin-top: auto; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* A vamp is the one state where the operator has to act to move on, so it says
+   so outright rather than leaving them to infer it from a count. */
+.pad-vamp {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--caution);
+}
+.pad-vamp-hint { font-size: 11px; font-weight: 400; opacity: .75; }
+
+/* ---------- keyboard mode ---------- */
+
+.kbd-panel { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--bg); }
+.kbd-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 38px;
+  padding: 0 10px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--divider);
+}
+.kbd-title { font-size: 13px; font-weight: 600; }
+.kbd-head .pad-master { margin-left: auto; }
+
+/* Four bands, one per physical keyboard row, each stretched to fill the
+   space evenly — the point is legibility during a show, not a literal
+   keycap replica, so short rows (Z–M) get the same real estate as long
+   ones (1–0) rather than shrinking to match key width. Everything sized
+   in flex fractions, never a fixed pixel height, so this never scrolls
+   regardless of window size. */
+.kbd-grid { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 18px; min-height: 0; }
+.kbd-row-band { flex: 1; display: flex; gap: 10px; min-height: 0; }
+/* .pad is normally absolutely positioned to fill a .pad-wrap sized by the
+   pad grid; here it's a flex child instead, so drop out of that and size
+   itself from the flex row. */
+.kbd-cell-wrap { position: relative; flex: 1; min-width: 0; min-height: 0; }
+.kbd-cell.pad { position: relative; inset: auto; width: 100%; height: 100%; }
+.kbd-key-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  background: var(--control);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.pad.assigned .kbd-key-cap { background: rgba(255, 255, 255, 0.12); }
+/* Most keys go unused on any given sheet — push them well into the
+   background so the eye lands on the handful that actually do something. */
+.kbd-cell.pad:disabled { opacity: 0.3; }
+.kbd-cell.pad:disabled .kbd-key-cap { border-color: transparent; }
+/* Cell height is whatever the flex row gives it, so a wrapped title could
+   make one cell taller than its row-mates — keep every title one line. */
+.kbd-cell .pad-title { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal; }
+
+/* ---------- dialogs ---------- */
+
+.wave-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 26px;
+  background: rgba(0, 0, 0, .5);
+}
+
+.wave-modal {
+  width: min(960px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--layer-alt);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r-card);
+  box-shadow: 0 32px 64px rgba(0, 0, 0, .3);
+  overflow: hidden;
+}
+
+.settings-modal {
+  width: min(520px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--layer-alt);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r-card);
+  box-shadow: 0 32px 64px rgba(0, 0, 0, .3);
+  overflow: hidden;
+}
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+}
+.settings-title { font-size: 16px; font-weight: 600; }
+.settings-body { padding: 0 16px 16px; overflow-y: auto; }
+.settings-group { display: flex; flex-direction: column; gap: 14px; }
+
+.settings-toggle { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.settings-toggle input { margin-top: 2px; flex-shrink: 0; }
+.settings-toggle > span { display: flex; flex-direction: column; gap: 4px; }
+.settings-toggle-label { font-size: 13px; }
+.settings-note { font-size: 12px; line-height: 17px; color: var(--text-3); }
+
+/* Indented under the toggle they belong to, and dimmed rather than hidden when
+   it's off — the operator can see what the option would give them. */
+.settings-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 24px;
+}
+.settings-rows.disabled { opacity: .45; }
+.settings-row { display: flex; align-items: center; gap: 10px; }
+.settings-row-end { justify-content: flex-end; }
+.settings-label { font-size: 12px; color: var(--text-2); width: 108px; flex-shrink: 0; }
+.settings-row input[type="range"] { flex: 1; min-width: 0; }
+.settings-value {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  width: 58px;
+  text-align: right;
+  flex-shrink: 0;
+}
+.settings-num { width: 70px; text-align: right; }
+.settings-unit { font-size: 12px; color: var(--text-3); flex-shrink: 0; }
+
+.wave-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+}
+.wave-title { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 600; min-width: 0; }
+.wave-no { font-size: 12px; font-weight: 400; color: var(--text-3); flex-shrink: 0; }
+
+.wave-canvas-wrap {
+  position: relative;
+  height: 200px;
+  margin: 0 16px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--r);
+  background: var(--input);
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+}
+.wave-canvas { display: block; width: 100%; height: 100%; }
+.wave-missing {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+}
+
+.wave-zoom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 0;
+}
+.zoom-btn {
+  width: 28px;
+  height: 26px;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--text);
+  background: var(--control);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r);
+  cursor: pointer;
+  padding: 0;
+}
+.zoom-btn:hover:not(:disabled) { background: var(--control-hover); }
+.zoom-btn:disabled { color: var(--text-disabled); cursor: default; }
+.zoom-level {
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  min-width: 38px;
+  text-align: center;
+}
+
+.wave-scroll {
+  flex: 1;
+  height: 12px;
+  margin-left: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  position: relative;
+  cursor: pointer;
+  touch-action: none;
+}
+.wave-scroll.disabled { opacity: .35; cursor: default; }
+.wave-thumb {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  min-width: 16px;
+}
+.wave-scroll:not(.disabled):hover .wave-thumb { background: rgba(255, 255, 255, 0.4); }
+
+.wave-readout { display: flex; align-items: center; gap: 18px; padding: 12px 16px 0; flex-wrap: wrap; }
+.wave-field { display: flex; align-items: center; gap: 7px; color: var(--text-2); }
+.wave-field input { width: 84px; font-variant-numeric: tabular-nums; }
+.dot { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+.dot-in { background: var(--success); }
+.dot-out { background: var(--caution); }
+.wave-len { margin-left: auto; color: var(--text-3); }
+.wave-len strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; font-size: 14px; }
+
+.wave-actions { display: flex; align-items: center; gap: 7px; padding: 14px 16px 16px; }
+.wave-hint { margin-left: auto; font-size: 12px; color: var(--text-3); }
+/* Square, so the transport glyphs sit centred rather than in a wide text button. */
+.wave-transport { width: 38px; padding: 0; font-size: 12px; letter-spacing: 1px; }
+
+/* ---------- bulk action dialog ---------- */
+
+.bulk-modal { width: min(620px, 100%); }
+
+/* ---------- volume ride editor ---------- */
+
+.vol-modal { width: min(560px, 100%); }
+.vol-note { margin: 0 0 14px; font-size: 12px; line-height: 1.7; color: var(--text-3); }
+.vol-note strong { color: var(--text-2); font-weight: 600; }
+.vol-empty {
+  padding: 18px 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-3);
+}
+.vol-list { display: flex; flex-direction: column; gap: 6px; }
+.vol-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 28px;
+  align-items: center;
+  gap: 10px;
+}
+.vol-row-head { font-size: 11px; color: var(--text-3); padding-bottom: 2px; }
+.vol-field { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
+.vol-field .settings-num { width: 100%; min-width: 0; }
+.vol-remove {
+  width: 24px;
+  height: 24px;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--text-3);
+  background: transparent;
+  border: 1px solid var(--stroke);
+  border-radius: var(--r);
+  cursor: pointer;
+}
+.vol-remove:hover { color: var(--critical); border-color: var(--critical); }
+.vol-preview {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+  font-size: 12px;
+}
+.vol-preview-label { color: var(--text-3); flex-shrink: 0; }
+.vol-preview-body { color: var(--text-2); }
+.bulk-choices { display: flex; gap: 20px; padding: 4px 16px 14px; }
+.bulk-choice { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; }
+.bulk-choice-label { font-size: 13px; color: var(--text-2); flex-shrink: 0; }
+
+.bulk-listhead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 16px 8px;
+  font-size: 12px;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--divider);
+}
+.bulk-listhead > span:first-child { margin-right: auto; }
+
+.bulk-list { max-height: 320px; overflow-y: auto; padding: 4px 8px; }
+.bulk-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--r);
+  cursor: pointer;
+  font-size: 13px;
+}
+.bulk-row:hover { background: rgba(255, 255, 255, 0.05); }
+/* Already behaves this way, so it is ticked but represents no work. */
+.bulk-row.matching .bulk-current { color: var(--accent); }
+.bulk-no { width: 26px; color: var(--text-3); font-variant-numeric: tabular-nums; text-align: right; flex-shrink: 0; }
+.bulk-tag { width: 8px; display: flex; align-items: center; flex-shrink: 0; }
+.bulk-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bulk-current { font-size: 12px; color: var(--text-3); flex-shrink: 0; }
+
+.bulk-empty { padding: 18px 16px; font-size: 13px; line-height: 20px; color: var(--text-3); }
+
+/* ---------- loop range picker (deliberately no waveform) ---------- */
+
+.loop-range-modal { width: min(640px, 100%); }
+.loop-range-bar-wrap {
+  position: relative;
+  height: 64px;
+  margin: 4px 16px 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+.loop-range-bar {
+  position: absolute;
+  inset: 24px 0;
+  background: var(--input);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r);
+}
+/* Same wash used for the trim selection in the waveform editor — this is the
+   same kind of "selected region" highlight, just for the loop sub-range. */
+.loop-range-fill {
+  position: absolute;
+  top: 24px;
+  bottom: 24px;
+  background: var(--accent-soft);
+  border-top: 1px solid var(--accent);
+  border-bottom: 1px solid var(--accent);
+}
+/* Diamond caps instead of the trim markers' flags, but the same green/yellow
+   in/out colours — a loop range is the same in/out concept as the trim
+   range, just narrower, so it reuses that colour language rather than
+   introducing an unrelated one. */
+.loop-range-handle {
+  position: absolute;
+  top: 18px;
+  width: 2px;
+  height: 28px;
+  margin-left: -1px;
+}
+.loop-range-handle::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: -5px;
+  width: 12px;
+  height: 12px;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+.loop-range-handle-in { background: var(--success); }
+.loop-range-handle-in::before { background: var(--success); }
+.loop-range-handle-out { background: var(--caution); }
+.loop-range-handle-out::before { background: var(--caution); }
+/* Grip caps top and bottom, matching the waveform editor's playhead, so it
+   reads as draggable rather than as a passive position readout. */
+.loop-range-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+}
+.loop-range-playhead::before,
+.loop-range-playhead::after {
+  content: "";
+  position: absolute;
+  left: -3px;
+  width: 8px;
+  height: 6px;
+  background: var(--text);
+}
+.loop-range-playhead::before { top: 0; }
+.loop-range-playhead::after { bottom: 0; }
+
+
+/* ---------- scrollbars ---------- */
+
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  border: 4px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.32); background-clip: content-box; }

@@ -1,0 +1,45 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Updater signing key — losing this means updates can never be signed again.
+# Never share or commit it.
+src-tauri/jaricue-update.key
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# 配布用に固めたもの（ビルドで作り直せる）
+*.zip
+dist-release
+release
+netlify-upload
+
+# Claude Code の個人ごとの許可設定
+.claude/settings.local.json
+
+# Updater signing key password. Kept beside the key, out of the history, for the
+# same reason: anything that can sign an update must not be in a shared file.
+src-tauri/.signing-password
+
+# Mac で作ったビルド成果物の置き場。git には乗せない（数十MBのバイナリで、
+# 作り直せるもの）。中身の正しさは sha256 を docs/mac-*-引き取りメモ.md に記録する。
+mac-dist
