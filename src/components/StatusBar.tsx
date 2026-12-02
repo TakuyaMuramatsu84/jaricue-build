@@ -1,7 +1,5 @@
-import { useEffect } from "react";
 import { useAppStore } from "../store";
 import { useAllCueProgress } from "../hooks/useCueProgress";
-import { audioEngine } from "../audioEngine";
 import { dbToSliderPos, formatDb, sliderPosToDb } from "../format";
 import { isTauri } from "../platform";
 
@@ -18,19 +16,7 @@ export function StatusBar() {
   const clearStatusNotice = useAppStore((s) => s.clearStatusNotice);
   const lastError = useAppStore((s) => s.lastError);
   const clearError = useAppStore((s) => s.clearError);
-  const outputDevices = useAppStore((s) => s.outputDevices);
-  const outputDeviceId = useAppStore((s) => s.outputDeviceId);
-  const canSelectOutput = useAppStore((s) => s.canSelectOutput);
-  const outputLabelsHidden = useAppStore((s) => s.outputLabelsHidden);
-  const refreshOutputDevices = useAppStore((s) => s.refreshOutputDevices);
-  const selectOutputDevice = useAppStore((s) => s.selectOutputDevice);
   const progress = useAllCueProgress();
-
-  useEffect(() => {
-    // Never prompt for permission on startup — only when the user asks.
-    refreshOutputDevices(false);
-    return audioEngine.onDeviceChange(() => refreshOutputDevices(false));
-  }, [refreshOutputDevices]);
 
   const playingCount = cues.filter((c) => progress[c.id]?.status === "playing").length;
 
@@ -61,7 +47,7 @@ export function StatusBar() {
           <span className="status-alert" title={lastError}>
             ! {lastError}
           </span>
-          <button className="status-detect" onClick={clearError}>
+          <button className="status-action" onClick={clearError}>
             閉じる
           </button>
         </>
@@ -74,7 +60,7 @@ export function StatusBar() {
             ! {loadAlert.text}
           </span>
           <button
-            className="status-detect"
+            className="status-action"
             onClick={() => void reloadFailedCues()}
             disabled={reloadingCues}
             title="エラーになっているキューだけ、もう一度読み込みます。音源がキューシートの隣や「音源」フォルダに移っていれば探し直します。"
@@ -88,7 +74,7 @@ export function StatusBar() {
         <>
           <span className="status-sep" />
           <span className="status-dim">{statusNotice}</span>
-          <button className="status-detect" onClick={clearStatusNotice}>
+          <button className="status-action" onClick={clearStatusNotice}>
             閉じる
           </button>
         </>
@@ -102,32 +88,6 @@ export function StatusBar() {
       )}
 
       <div className="status-right">
-        <label className="status-output" title="音を出力する装置">
-          出力
-          <select
-            value={outputDeviceId}
-            disabled={!canSelectOutput || outputDevices.length === 0}
-            onChange={(e) => selectOutputDevice(e.target.value)}
-          >
-            {outputDevices.length === 0 && <option value="default">既定のデバイス</option>}
-            {outputDevices.map((d) => (
-              <option key={d.deviceId} value={d.deviceId}>
-                {d.label}
-              </option>
-            ))}
-          </select>
-          {outputLabelsHidden && (
-            <button
-              className="status-detect"
-              onClick={() => refreshOutputDevices(true)}
-              title="装置の名前を表示するには、Windowsのオーディオ機器へのアクセス許可が必要です。押すと許可を求めます。"
-            >
-              名前を表示
-            </button>
-          )}
-        </label>
-
-        <span className="status-sep" />
         <label className="status-master">
           Master
           <input

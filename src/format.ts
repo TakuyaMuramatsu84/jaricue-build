@@ -34,12 +34,12 @@ export function formatDb(db: number): string {
 /**
  * Volume sliders map dB linearly by default, which spends most of the track on
  * -60..-12 (a region where the exact value barely matters) and squeezes the
- * -12..+12 range that actually gets fine-tuned into a sliver. This curve gives
+ * -12..+24 range that actually gets fine-tuned into a sliver. This curve gives
  * that useful range most of the track instead.
  */
 const VOL_MIN_DB = -60;
 const VOL_KNEE_DB = -12;
-const VOL_MAX_DB = 12;
+const VOL_MAX_DB = 24;
 /** Fraction of the track spent on the -60..-12 (rarely fine-tuned) range. */
 const VOL_KNEE_POS = 0.35;
 

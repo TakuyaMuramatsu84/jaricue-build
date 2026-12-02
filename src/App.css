@@ -798,15 +798,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .status-sep { width: 1px; height: 12px; background: var(--divider); }
 .status-dim { color: var(--text-disabled); }
 .status-alert { color: var(--critical); font-weight: 600; }
-.status-output { display: flex; align-items: center; gap: 6px; }
-.status-output select {
-  height: 18px;
-  max-width: 220px;
-  padding: 0 6px;
-  font-size: 12px;
-  border-radius: var(--r);
-}
-.status-detect {
+.status-action {
   height: 18px;
   font-family: inherit;
   font-size: 12px;
@@ -817,7 +809,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   padding: 0 7px;
   cursor: pointer;
 }
-.status-detect:hover { background: rgba(255, 255, 255, 0.06); }
+.status-action:hover { background: rgba(255, 255, 255, 0.06); }
 .status-right { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 .status-master { display: flex; align-items: center; gap: 7px; }
 .status-master input[type="range"] { width: 90px; }

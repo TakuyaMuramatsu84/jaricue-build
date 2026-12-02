@@ -43,3 +43,6 @@ src-tauri/.signing-password
 # Mac で作ったビルド成果物の置き場。git には乗せない（数十MBのバイナリで、
 # 作り直せるもの）。中身の正しさは sha256 を docs/mac-*-引き取りメモ.md に記録する。
 mac-dist
+
+# 公開用ビルドリポジトリ（jaricue-build）の手元の写し。scripts/publish-build-repo.sh が使う
+build-repo

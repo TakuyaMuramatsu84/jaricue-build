@@ -57,17 +57,6 @@ export interface CueProgress {
   loopPass: number;
 }
 
-export interface AudioOutputDevice {
-  deviceId: string;
-  label: string;
-}
-
-export interface AudioDeviceList {
-  devices: AudioOutputDevice[];
-  /** True when the OS exposed devices but the browser withheld their names. */
-  labelsHidden: boolean;
-}
-
 type ProgressListener = (cueId: string, progress: CueProgress) => void;
 
 /** How long a duck (and its release) takes to fade, regardless of cue fade settings. */
@@ -649,60 +638,6 @@ export class AudioEngine {
 
   setMasterVolumeDb(db: number) {
     this.masterGain.gain.setTargetAtTime(dbToGain(db), this.ctx.currentTime, 0.01);
-  }
-
-  /** Whether this runtime can route audio to a chosen device. */
-  get canSelectOutput(): boolean {
-    return typeof (this.ctx as unknown as { setSinkId?: unknown }).setSinkId === "function";
-  }
-
-  /**
-   * Output devices. The browser hides device names until the page has been
-   * granted audio permission; `allowPrompt` opts into asking for it. Never
-   * prompt on startup — that surfaces a scary permission dialog unprompted.
-   */
-  async listOutputDevices(allowPrompt = false): Promise<AudioDeviceList> {
-    if (!navigator.mediaDevices?.enumerateDevices) {
-      return { devices: [], labelsHidden: false };
-    }
-
-    const collect = async () =>
-      (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audiooutput");
-
-    let outputs = await collect();
-    let labelsHidden = outputs.length > 0 && outputs.every((d) => !d.label);
-
-    if (labelsHidden && allowPrompt) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        for (const track of stream.getTracks()) track.stop();
-        outputs = await collect();
-        labelsHidden = outputs.length > 0 && outputs.every((d) => !d.label);
-      } catch {
-        // Permission refused: keep the unlabeled list.
-      }
-    }
-
-    return {
-      devices: outputs.map((d, i) => ({
-        deviceId: d.deviceId,
-        label: d.label || (d.deviceId === "default" ? "既定のデバイス" : `出力 ${i + 1}`),
-      })),
-      labelsHidden,
-    };
-  }
-
-  /** Pass an empty string to follow the system default. */
-  async setOutputDevice(deviceId: string): Promise<void> {
-    const ctx = this.ctx as unknown as { setSinkId?: (id: string) => Promise<void> };
-    if (typeof ctx.setSinkId !== "function") throw new Error("output device selection unsupported");
-    await ctx.setSinkId(deviceId === "default" ? "" : deviceId);
-  }
-
-  onDeviceChange(listener: () => void): () => void {
-    if (!navigator.mediaDevices) return () => {};
-    navigator.mediaDevices.addEventListener("devicechange", listener);
-    return () => navigator.mediaDevices.removeEventListener("devicechange", listener);
   }
 
   /** Browser-mode only: synthesize a tone so the UI can be exercised without real files. */

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { audioEngine, type AudioOutputDevice } from "./audioEngine";
+import { audioEngine } from "./audioEngine";
 import {
   appendAudioLog,
   checkForUpdate,
@@ -123,12 +123,6 @@ interface AppState {
   lastError: string | null;
   clearError: () => void;
 
-  outputDevices: AudioOutputDevice[];
-  outputDeviceId: string;
-  canSelectOutput: boolean;
-  /** Device names are withheld until audio permission is granted. */
-  outputLabelsHidden: boolean;
-
   setMode: (mode: AppMode) => void;
   /** Every selected cue. `selectedCueId` is the one the inspector shows. */
   selectedCueIds: string[];
@@ -156,8 +150,6 @@ interface AppState {
   toggleKeyboardVisible: () => void;
   setKeyboardPage: (page: number) => void;
   triggerByKeyboard: (code: string) => void;
-  refreshOutputDevices: (allowPrompt?: boolean) => Promise<void>;
-  selectOutputDevice: (deviceId: string) => Promise<void>;
   newSheet: () => void;
   openSheet: () => Promise<void>;
   saveSheet: (forcePicker?: boolean) => Promise<void>;
@@ -425,10 +417,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   reloadingCues: false,
   statusNotice: null,
   lastError: null,
-  outputDevices: [],
-  outputDeviceId: "default",
-  canSelectOutput: audioEngine.canSelectOutput,
-  outputLabelsHidden: false,
   undoStack: [],
   redoStack: [],
 
@@ -682,28 +670,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     // order past its OWN row — that is where the operator is in the sheet.
     audioEngine.triggerCue(resolveCue(cues, cue));
     set({ playheadIndex: cues.findIndex((c) => c.id === cue.id) + 1 });
-  },
-
-  refreshOutputDevices: async (allowPrompt = false) => {
-    try {
-      const { devices, labelsHidden } = await audioEngine.listOutputDevices(allowPrompt);
-      set({
-        outputDevices: devices,
-        outputLabelsHidden: labelsHidden,
-        canSelectOutput: audioEngine.canSelectOutput,
-      });
-    } catch (e) {
-      console.error("Failed to list output devices", e);
-    }
-  },
-
-  selectOutputDevice: async (deviceId) => {
-    try {
-      await audioEngine.setOutputDevice(deviceId);
-      set({ outputDeviceId: deviceId });
-    } catch (e) {
-      console.error("Failed to switch output device", e);
-    }
   },
 
   newSheet: () => {

@@ -30,7 +30,7 @@ export interface Cue {
   fileName: string;
   duration: number; // seconds, decoded full duration
 
-  volumeDb: number; // -60 .. +12
+  volumeDb: number; // -60 .. +24
   delayMs: number; // wait before playback starts after the pad is pressed
   trimInSec: number;
   trimOutSec: number; // 0 means "end of file"

@@ -1,6 +1,6 @@
 [package]
 name = "jaricue"
-version = "0.2.5"
+version = "0.2.6"
 description = "JariCue - 劇団音響ポン出しソフト"
 authors = ["you"]
 edition = "2021"

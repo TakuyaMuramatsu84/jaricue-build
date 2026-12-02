@@ -89,10 +89,10 @@ export function VolumePointsEditor({ cueId, onClose }: { cueId: string; onClose:
                       className="settings-num"
                       type="number"
                       min={-60}
-                      max={12}
+                      max={24}
                       step={0.5}
                       value={point.db}
-                      onChange={(e) => patch(i, { db: Math.max(-60, Math.min(12, Number(e.target.value) || 0)) })}
+                      onChange={(e) => patch(i, { db: Math.max(-60, Math.min(24, Number(e.target.value) || 0)) })}
                     />
                     <span className="prop-unit">dB</span>
                   </span>
