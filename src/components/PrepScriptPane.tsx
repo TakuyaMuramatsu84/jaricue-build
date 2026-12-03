@@ -31,7 +31,9 @@ export function PrepScriptPane({ dropping = false }: { dropping?: boolean }) {
   const reelRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const pagesRef = useRef<HTMLDivElement>(null);
-  const { width } = useElementSize(innerRef);
+  // The pages area only exists once a script is attached; measure it then, or
+  // a PDF added to the empty pane stays blank until the pane is reopened.
+  const { width } = useElementSize(innerRef, script !== null);
   const [zoom, setZoom] = useState(1);
   const zoomRef = useRef(1);
 

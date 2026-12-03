@@ -240,7 +240,11 @@ export function useRenderScriptCanvases(options: {
 }
 
 /** Measures an element's inner content size via ResizeObserver. */
-export function useElementSize(ref: React.RefObject<HTMLElement | null>): {
+/**
+ * `remeasureWhen`: change it when the element behind `ref` can appear later
+ * (a pane that first renders without it), so the new element gets measured.
+ */
+export function useElementSize(ref: React.RefObject<HTMLElement | null>, remeasureWhen?: unknown): {
   width: number;
   height: number;
 } {
@@ -266,7 +270,7 @@ export function useElementSize(ref: React.RefObject<HTMLElement | null>): {
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [ref]);
+  }, [ref, remeasureWhen]);
 
   return size;
 }
