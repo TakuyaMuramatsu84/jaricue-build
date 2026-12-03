@@ -5,19 +5,17 @@ import type { PlaybackStatus } from "../types";
 export interface CueProgressState {
   status: PlaybackStatus;
   positionSec: number;
+  /** S5 when playing. */
+  fadingIn: boolean;
+  /** S7 when playing, S8 when paused. */
   fadingOut: boolean;
-  /** Repeating its loop range, waiting for the press that lets it go on. */
-  vamping: boolean;
-  /** Which pass of the loop range is sounding, 1-based. 0 before the first. */
-  loopPass: number;
 }
 
 const IDLE: CueProgressState = {
   status: "stopped",
   positionSec: 0,
+  fadingIn: false,
   fadingOut: false,
-  vamping: false,
-  loopPass: 0,
 };
 
 /** Subscribe to one cue's playback progress. */
@@ -34,6 +32,7 @@ export function useCueProgress(cueId: string | undefined): CueProgressState {
       if (id !== cueId) return;
       setState((prev) =>
         prev.status === progress.status &&
+        prev.fadingIn === progress.fadingIn &&
         prev.fadingOut === progress.fadingOut &&
         Math.abs(prev.positionSec - progress.positionSec) < 0.02
           ? prev
@@ -56,6 +55,7 @@ export function useAllCueProgress(): Record<string, CueProgressState> {
         if (
           existing &&
           existing.status === progress.status &&
+          existing.fadingIn === progress.fadingIn &&
           existing.fadingOut === progress.fadingOut &&
           Math.abs(existing.positionSec - progress.positionSec) < 0.05
         ) {

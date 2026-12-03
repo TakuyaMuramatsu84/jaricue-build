@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { audioEngine } from "./audioEngine";
+import { fireTrigger } from "./hooks/fireTrigger";
 import {
   appendAudioLog,
   checkForUpdate,
@@ -10,25 +11,32 @@ import {
   joinPath,
   pathExists,
   pickExportFolder,
+  pickScriptPdf,
   pickSheetToOpen,
   pickSheetToSave,
   readAudioFile,
+  readScriptPdf,
   readSheetText,
   resolveCueAudioPath,
   writeSheetText,
   type AvailableUpdate,
 } from "./platform";
 import {
+  countLegacyDelays,
+  countLegacyHiddenPads,
+  countLegacyLoopReleases,
   createCue,
-  cueAtPad,
+  dedupeCueIds,
+  getPadPages,
   normalizeCue,
-  resolveCue,
+  normalizeScript,
   type Cue,
   type CueSheet,
   type EndAction,
+  type ScriptAttachment,
   type StartAction,
 } from "./types";
-import { PAD_LAYOUTS, padIndexForKeyCode } from "./padLayouts";
+import { padSlotForKeyCode } from "./padLayouts";
 import { clearSession, loadSession, loadSettings, saveSession, saveSettings } from "./session";
 
 export type AppMode = "edit" | "show";
@@ -36,37 +44,39 @@ export type AppMode = "edit" | "show";
 /** Why a cue's audio failed to load. */
 export type CueLoadError = "notfound" | "unreadable";
 
-/** Ignore a second press this soon after the last one (mis-tap guard). */
-const STEP_COOLDOWN_MS = 450;
-
-/**
- * Hold-to-duck defaults. -12 dB is deep enough to talk over comfortably but
- * shallow enough that the audience still hears the cue running rather than
- * thinking it cut out. The dip is dB-linear (see rampParamDb in
- * audioEngine.ts), so it's evenly graded rather than back-loaded — but a
- * 12 dB change is still perceived as a snap if it happens too quickly; 700 ms
- * is roughly where it reads as a deliberate "pull down" instead of a cut
- * (2026-08-14, tightened from 250ms after exactly that complaint). All
- * adjustable from カスタム設定, and the feature ships off so the pad screen is
- * unchanged for anyone who doesn't want it.
- */
-export const DUCK_HOLD_DEFAULT_DB = -12;
-export const DUCK_HOLD_DEFAULT_DOWN_MS = 700;
-export const DUCK_HOLD_DEFAULT_UP_MS = 500;
+export type ScriptStatus = "none" | "loading" | "ready" | "missing" | "unreadable";
 
 interface AppState {
   cues: Cue[];
   selectedCueId: string | null;
   mode: AppMode;
   masterVolumeDb: number;
+  lowered: boolean;
+  recentCueIds: string[];
   sheetName: string;
   sheetPath: string | null;
+  script: ScriptAttachment | null;
+  scriptStatus: ScriptStatus;
+  scriptBytes: Uint8Array | null;
+  scriptBrightness: number;
+  scriptHidden: boolean;
+  /** Dark look for the whole app (light is the default). Saved in the app settings. */
+  darkMode: boolean;
+  setDarkMode: (on: boolean) => void;
+  /** Opens the PDF picker; true when a script was attached. */
+  pickScript: () => Promise<boolean>;
+  /** Attaches a PDF given by path (desktop drop) or by File (browser drop). */
+  attachScript: (path: string, file?: File) => Promise<void>;
+  /** The "no script yet" question shown before entering show mode. */
+  scriptAsk: boolean;
+  /** Enters show mode, first asking once about a missing script. */
+  requestShow: () => void;
+  answerScriptAsk: (answer: "attach" | "skip" | "cancel", dontAskAgain: boolean) => Promise<void>;
+  setScriptTrimMargins: (on: boolean) => void;
+  setScriptBrightness: (percent: number) => void;
+  setScriptHidden: (on: boolean) => void;
   dirty: boolean;
-  /** Index of the cue that the GO button will fire next. */
   playheadIndex: number;
-  padVisible: boolean;
-  /** True while the keyboard-mode view is open as a preview during prep. */
-  keyboardVisible: boolean;
   /** Cue whose waveform editor is open, if any. */
   waveformCueId: string | null;
   /** Cue whose loop-range picker is open, if any. */
@@ -78,24 +88,19 @@ interface AppState {
   /** True from the moment "今すぐ更新" is pressed until the app relaunches. */
   updateInstalling: boolean;
   updateDismissed: boolean;
-  /** Pad grid layout and bank. */
-  padLayoutLabel: string;
-  padBank: number;
+  /** Currently displayed page in either pad view. */
+  padPage: number;
   /** Trigger pads straight from the keyboard instead of clicking them. */
   keyboardMode: boolean;
   /** Whether the per-cue level-ride editor is offered in the inspector. */
   volumeEnvelopeEnabled: boolean;
+  refEnabled: boolean;
   /** Cue whose level-ride editor is open, if any. */
   volumePointsCueId: string | null;
-  /** Which block of 36 pads the keyboard is currently mapped to. Not persisted. */
-  keyboardPage: number;
-  /** True while the duck button is held down. Not persisted — it's a gesture. */
-  manualDucking: boolean;
-  /** Hold-to-duck preferences, persisted across restarts. */
-  duckHoldEnabled: boolean;
+  /** Compatibility with the pad views until their old duck controls are removed. */
+  manualDucking: false;
+  duckHoldEnabled: false;
   duckHoldDb: number;
-  duckHoldDownMs: number;
-  duckHoldUpMs: number;
   /** Open state of the カスタム設定 dialog. */
   settingsOpen: boolean;
 
@@ -118,7 +123,7 @@ interface AppState {
    */
   reloadFailedCues: () => Promise<void>;
   clearStatusNotice: () => void;
-  setStatusNotice: (text: string) => void;
+  setStatusNotice: (text: string | null) => void;
   /** Last failure worth showing the operator (save/open errors). */
   lastError: string | null;
   clearError: () => void;
@@ -129,27 +134,34 @@ interface AppState {
   selectCue: (cueId: string | null, mode?: "replace" | "toggle" | "range") => void;
   removeSelectedCues: () => void;
   addCuesFromPaths: (paths: string[]) => Promise<void>;
+  addCuesFromPathsAt: (paths: string[], insertIndex: number, options?: { newPage?: boolean; after?: boolean }) => Promise<void>;
   assignFileToCue: (cueId: string, path: string) => Promise<void>;
   removeCue: (cueId: string) => void;
   /** Copy a cue right after itself — same file, trims and fades, ready to retune. */
   duplicateCue: (cueId: string) => void;
+  duplicateCues: (cueIds: string[]) => void;
+  togglePageBreak: (cueId: string) => void;
   /** Add a second button for the same cue, right below it, to be dragged
       wherever in the running order it's needed again. */
   addShortcutCue: (cueId: string) => void;
-  moveCue: (cueId: string, direction: -1 | 1) => void;
   /** Move a cue so it lands before the cue currently at `dropIndex`. */
   moveCueToIndex: (cueId: string, dropIndex: number) => void;
+  /** `after`: the drop was aimed at the end of the cue before `dropIndex`, so it
+      stays on that cue's page instead of taking over the next page's start. */
+  moveCuesToIndex: (cueIds: string[], dropIndex: number, options?: { newPage?: boolean; after?: boolean }) => void;
   selectRelative: (delta: -1 | 1) => void;
-  updateCue: (cueId: string, patch: Partial<Cue>) => void;
+  updateCue: (cueId: string, patch: Partial<Cue>, markDirty?: boolean) => void;
   setMasterVolumeDb: (db: number) => void;
-  setPadLayout: (label: string) => void;
-  setPadBank: (bank: number) => void;
+  setLowered: (on: boolean) => void;
+  noteRecentCue: (cueId: string) => void;
+  nudgeCueVolume: (cueId: string, deltaDb: number) => void;
+  setPadPage: (page: number) => void;
   setKeyboardMode: (on: boolean) => void;
   setVolumeEnvelopeEnabled: (on: boolean) => void;
+  setRefEnabled: (on: boolean) => void;
   openVolumePoints: (cueId: string | null) => void;
   toggleKeyboardVisible: () => void;
-  setKeyboardPage: (page: number) => void;
-  triggerByKeyboard: (code: string) => void;
+  triggerByKeyboard: (code: string) => ReturnType<typeof fireTrigger> | undefined;
   newSheet: () => void;
   openSheet: () => Promise<void>;
   saveSheet: (forcePicker?: boolean) => Promise<void>;
@@ -157,18 +169,11 @@ interface AppState {
       handed to someone else and opened as-is on their machine. */
   exportSheetWithAudio: () => Promise<void>;
 
-  /** True once the playhead's cue has been started by the advance button. */
   stepFired: boolean;
-  lastStepAt: number;
   advanceStep: () => void;
-  autoAdvance: () => void;
   setPlayhead: (index: number) => void;
   stopAll: () => void;
   setManualDucking: (on: boolean) => void;
-  setDuckHoldEnabled: (on: boolean) => void;
-  setDuckHoldDb: (db: number) => void;
-  setDuckHoldDownMs: (ms: number) => void;
-  setDuckHoldUpMs: (ms: number) => void;
   setSettingsOpen: (open: boolean) => void;
   togglePad: () => void;
   openWaveform: (cueId: string | null) => void;
@@ -184,7 +189,7 @@ interface AppState {
   restoreSession: () => Promise<boolean>;
 
   /**
-   * Undo/redo covers structural changes (add, remove, duplicate, reorder) —
+   * Undo/redo covers structural changes (add, remove, duplicate, reorder, page breaks) —
    * not field edits, so dragging a volume slider doesn't create thirty steps.
    */
   undoStack: Cue[][];
@@ -210,7 +215,48 @@ function renumber(cues: Cue[]): Cue[] {
   return cues.map((c, i) => ({ ...c, no: i + 1 }));
 }
 
+function createCuesFromPaths(paths: string[], firstNo: number): Cue[] {
+  return paths.map((path, index) => {
+    const cue = createCue(firstNo + index);
+    cue.filePath = path;
+    cue.fileName = fileNameFromPath(path);
+    cue.title = cue.fileName.replace(/\.[^.]+$/, "");
+    return cue;
+  });
+}
+
+function setPageBreak(cues: Cue[], index: number, pageBreak: boolean) {
+  const cue = cues[index];
+  if (cue && Boolean(cue.pageBreak) !== pageBreak) {
+    cues[index] = { ...cue, pageBreak };
+  }
+}
+
+function applyInsertionPageBreaks(cues: Cue[], index: number, nextCueIndex: number, newPage: boolean) {
+  if (newPage || cues[nextCueIndex]?.pageBreak) {
+    if (index > 0) setPageBreak(cues, index, true);
+    setPageBreak(cues, nextCueIndex, newPage);
+  }
+  setPageBreak(cues, 0, false);
+}
+
 const UNDO_LIMIT = 30;
+
+function cuesAfterRemoval(cues: Cue[], doomed: ReadonlySet<string>): Cue[] {
+  const remaining: Cue[] = [];
+  let moveBreak = false;
+  for (const cue of cues) {
+    if (doomed.has(cue.id)) {
+      moveBreak ||= cue.pageBreak === true;
+      continue;
+    }
+    remaining.push(moveBreak && remaining.length > 0 && !cue.pageBreak
+      ? { ...cue, pageBreak: true }
+      : cue);
+    moveBreak = false;
+  }
+  return renumber(remaining);
+}
 
 /** Snapshot the cue list before a structural change. Clears redo, as any new edit should. */
 function pushHistory(get: () => AppState, set: (partial: Partial<AppState>) => void) {
@@ -295,7 +341,7 @@ async function attemptCueLoad(
     const buffer = await audioEngine.decodeAudio(bytes);
     if (!loadStillWanted(cueId, path, get)) return "stale";
     const duration = audioEngine.setCueBuffer(cueId, buffer);
-    get().updateCue(cueId, { duration });
+    get().updateCue(cueId, { duration }, false);
     markCueLoadState(cueId, null, get, set);
     if (attempt > 0) {
       void appendAudioLog(`recovered on attempt ${attempt + 1}  path=${path}`);
@@ -364,9 +410,30 @@ async function loadCueAudioFiles(
   }
 
   // Only now, with every attempt spent, does the operator see a problem.
-  for (const { cueId } of pending) {
-    markCueLoadState(cueId, reasons.get(cueId) ?? "notfound", get, set);
+  for (const { cueId, path } of pending) {
+    if (loadStillWanted(cueId, path, get)) {
+      markCueLoadState(cueId, reasons.get(cueId) ?? "notfound", get, set);
+    }
   }
+}
+
+async function searchAndLoadCueAudio(
+  cues: Cue[],
+  sheetPath: string | null,
+  get: () => AppState,
+  set: (partial: Partial<AppState>) => void,
+): Promise<void> {
+  // Exported sheets can find moved audio beside the sheet or in its 音源 folder.
+  const sheetDir = sheetPath ? await dirnamePath(sheetPath).catch(() => null) : null;
+  const entries: Array<{ cueId: string; path: string }> = [];
+  for (const cue of cues) {
+    if (!cue.filePath || !loadStillWanted(cue.id, cue.filePath, get)) continue;
+    const path = await resolveCueAudioPath(cue.filePath, cue.fileName, sheetDir);
+    if (!loadStillWanted(cue.id, cue.filePath, get)) continue;
+    if (path !== cue.filePath) get().updateCue(cue.id, { filePath: path }, false);
+    entries.push({ cueId: cue.id, path });
+  }
+  await loadCueAudioFiles(entries, get, set);
 }
 
 /** One cue, through the same retries as a batch of one. */
@@ -379,38 +446,141 @@ async function loadCueAudioFile(
   await loadCueAudioFiles([{ cueId, path }], get, set);
 }
 
+function legacyLoopNotice(count: number): string | null {
+  return count > 0
+    ? `繰り返しの解除（押すまで繰り返す）はなくなりました。該当 ${count} 件は普通のループとして鳴り、押すと終わり方どおりに終わります`
+    : null;
+}
+
+/** 古いファイルにあった、0.3.0 でなくなった設定を開いたときに一度だけ知らせる。 */
+function legacyNotice(cues: Parameters<typeof countLegacyLoopReleases>[0]): string | null {
+  const parts: string[] = [];
+  const loop = legacyLoopNotice(countLegacyLoopReleases(cues));
+  if (loop) parts.push(loop);
+  const hidden = countLegacyHiddenPads(cues);
+  if (hidden > 0) parts.push(`「パッドに出さない」はなくなりました。該当 ${hidden} 件もパッドに出るので、パッドの番号がずれています`);
+  const delayed = countLegacyDelays(cues);
+  if (delayed > 0) parts.push(`「遅れて鳴らす」はなくなりました。該当 ${delayed} 件は押してすぐ鳴ります`);
+  return parts.length > 0 ? parts.join("。") : null;
+}
+
+let statusNoticeTimer: number | undefined;
+
+function expireStatusNotice(notice: string): void {
+  window.clearTimeout(statusNoticeTimer);
+  statusNoticeTimer = window.setTimeout(() => {
+    const state = useAppStore.getState();
+    if (state.statusNotice === notice) state.clearStatusNotice();
+  }, 8000);
+}
+
+let sheetRevision = 0;
+let scriptLoadId = 0;
+
+function clampScriptBrightness(percent: number): number {
+  return Math.max(50, Math.min(100, percent));
+}
+
+async function loadAttachedScript(
+  script: ScriptAttachment | null,
+  sheetPath: string | null,
+  set: (partial: Partial<AppState>) => void,
+  file?: File,
+): Promise<void> {
+  const loadId = ++scriptLoadId;
+  if (!script) return;
+  let bytes: Uint8Array | null = null;
+  let status: ScriptStatus = "missing";
+  // Fetch pdf.js while the file is being read (P07).
+  const pdfModule = import("./scriptPdf");
+  pdfModule.catch(() => undefined);
+  try {
+    bytes = file ? new Uint8Array(await file.arrayBuffer()) : await readScriptPdf(script.path, sheetPath);
+    if (bytes && loadId === scriptLoadId) {
+      const { openSharedScriptDocument } = await pdfModule;
+      if (loadId !== scriptLoadId) return;
+      // Kept open: the script panes reuse this document instead of parsing again (P07).
+      await openSharedScriptDocument(bytes);
+      status = "ready";
+    }
+  } catch (error) {
+    console.warn("Failed to read script PDF", error);
+    bytes = null;
+    status = "unreadable";
+  }
+  if (loadId === scriptLoadId) set({ scriptBytes: bytes, scriptStatus: status });
+}
+
+/**
+ * Shows whose "no script yet" question was turned off (この公演では聞かない).
+ * Kept per sheet path; an unsaved sheet is remembered only until the app closes.
+ */
+const SKIP_SCRIPT_ASK_KEY = "jaricue.skipScriptAsk";
+let skipScriptAskUnsaved = false;
+function skipsScriptAsk(sheetPath: string | null): boolean {
+  if (!sheetPath) return skipScriptAskUnsaved;
+  try {
+    const list = JSON.parse(localStorage.getItem(SKIP_SCRIPT_ASK_KEY) ?? "[]");
+    return Array.isArray(list) && list.includes(sheetPath);
+  } catch {
+    return false;
+  }
+}
+function rememberSkipScriptAsk(sheetPath: string | null) {
+  if (!sheetPath) {
+    skipScriptAskUnsaved = true;
+    return;
+  }
+  try {
+    const raw = JSON.parse(localStorage.getItem(SKIP_SCRIPT_ASK_KEY) ?? "[]");
+    const list: string[] = Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : [];
+    if (!list.includes(sheetPath)) list.push(sheetPath);
+    localStorage.setItem(SKIP_SCRIPT_ASK_KEY, JSON.stringify(list.slice(-200)));
+  } catch {
+    // Storage off: the question simply comes back next time.
+  }
+}
+
+const settings = loadSettings();
+const savedScriptBrightness = settings?.scriptBrightness;
+
 export const useAppStore = create<AppState>((set, get) => ({
   cues: [],
   selectedCueId: null,
   selectedCueIds: [],
   mode: "edit",
   masterVolumeDb: 0,
+  lowered: false,
+  recentCueIds: [],
   sheetName: "新しいキューシート",
   sheetPath: null,
+  script: null,
+  scriptStatus: "none",
+  scriptBytes: null,
+  scriptBrightness: typeof savedScriptBrightness === "number" && Number.isFinite(savedScriptBrightness)
+    ? clampScriptBrightness(savedScriptBrightness)
+    : 85,
+  // 起動時は毎回台本の欄を出す（本人 2026-12-03）。閉じたことは覚えない。
+  scriptHidden: false,
+  scriptAsk: false,
+  darkMode: settings?.darkMode === true,
   dirty: false,
-  playheadIndex: 0,
+  playheadIndex: -1,
   stepFired: false,
-  lastStepAt: 0,
-  padVisible: false,
-  keyboardVisible: false,
   waveformCueId: null,
   loopRangeCueId: null,
   bulkActionOpen: false,
   availableUpdate: null,
   updateInstalling: false,
   updateDismissed: false,
-  // Restored from the last run: re-picking the grid size every launch is a chore.
-  padLayoutLabel: loadSettings()?.padLayoutLabel ?? PAD_LAYOUTS[0].label,
-  padBank: 0,
-  keyboardMode: loadSettings()?.keyboardMode ?? false,
-  volumeEnvelopeEnabled: loadSettings()?.volumeEnvelopeEnabled ?? false,
+  padPage: 0,
+  keyboardMode: settings?.keyboardMode ?? false,
+  volumeEnvelopeEnabled: settings?.volumeEnvelopeEnabled ?? false,
+  refEnabled: settings?.refEnabled ?? false,
   volumePointsCueId: null,
-  keyboardPage: 0,
   manualDucking: false,
-  duckHoldEnabled: loadSettings()?.duckHoldEnabled ?? false,
-  duckHoldDb: loadSettings()?.duckHoldDb ?? DUCK_HOLD_DEFAULT_DB,
-  duckHoldDownMs: loadSettings()?.duckHoldDownMs ?? DUCK_HOLD_DEFAULT_DOWN_MS,
-  duckHoldUpMs: loadSettings()?.duckHoldUpMs ?? DUCK_HOLD_DEFAULT_UP_MS,
+  duckHoldEnabled: false,
+  duckHoldDb: 0,
   settingsOpen: false,
   missingCueIds: [],
   cueLoadErrors: {},
@@ -421,13 +591,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   redoStack: [],
 
   setMode: (mode) => {
-    // The pad panel is the surface used during a show, so switching modes
-    // brings it up (and puts it away again) instead of a separate Ctrl+P.
     if (mode === "show") {
       audioEngine.resume();
-      set({ mode, playheadIndex: 0, stepFired: false, padVisible: true, keyboardPage: 0 });
+      set({ mode, padPage: 0 });
     } else {
-      set({ mode, padVisible: false });
+      if (get().mode === "show") audioEngine.stopAll();
+      if (get().lowered) get().setLowered(false);
+      set({ mode });
     }
   },
 
@@ -471,12 +641,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     pushHistory(get, set);
 
     for (const id of doomed) audioEngine.removeCue(id);
-    const remaining = renumber(cues.filter((c) => !doomed.has(c.id)));
+    const remaining = cuesAfterRemoval(cues, doomed);
     set({
       cues: remaining,
       selectedCueId: null,
       selectedCueIds: [],
-      playheadIndex: Math.min(get().playheadIndex, Math.max(0, remaining.length - 1)),
+      recentCueIds: get().recentCueIds.filter((id) => !doomed.has(id)),
       missingCueIds: get().missingCueIds.filter((id) => !doomed.has(id)),
       cueLoadErrors: Object.fromEntries(
         Object.entries(get().cueLoadErrors).filter(([id]) => !doomed.has(id)),
@@ -487,18 +657,32 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   addCuesFromPaths: async (paths) => {
     pushHistory(get, set);
-    const newCues: Cue[] = [];
-    let no = get().cues.length + 1;
-    for (const path of paths) {
-      const cue = createCue(no++);
-      cue.filePath = path;
-      cue.fileName = fileNameFromPath(path);
-      cue.title = cue.fileName.replace(/\.[^.]+$/, "");
-      newCues.push(cue);
-    }
+    const newCues = createCuesFromPaths(paths, get().cues.length + 1);
     set({ cues: [...get().cues, ...newCues], dirty: true });
     if (!get().selectedCueId && newCues.length > 0) set({ selectedCueId: newCues[0].id });
     for (const cue of newCues) {
+      await loadCueAudioFile(cue.id, cue.filePath, get, set);
+    }
+  },
+
+  addCuesFromPathsAt: async (paths, insertIndex, options) => {
+    if (paths.length === 0) return;
+    const { cues } = get();
+    const index = Math.max(0, Math.min(insertIndex, cues.length));
+    const added = createCuesFromPaths(paths, index + 1);
+    const next = [...cues.slice(0, index), ...added, ...cues.slice(index)];
+    const newPage = options?.newPage === true;
+    if (newPage || !options?.after) applyInsertionPageBreaks(next, index, index + added.length, newPage);
+    else setPageBreak(next, 0, false);
+
+    pushHistory(get, set);
+    set({
+      cues: renumber(next),
+      selectedCueIds: added.map((cue) => cue.id),
+      selectedCueId: added[added.length - 1].id,
+      dirty: true,
+    });
+    for (const cue of added) {
       await loadCueAudioFile(cue.id, cue.filePath, get, set);
     }
   },
@@ -527,11 +711,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     // A shortcut outliving its target would be a button that does nothing.
     const doomed = new Set([cueId]);
     for (const c of get().cues) if (c.shortcutOf === cueId) doomed.add(c.id);
-    const cues = renumber(get().cues.filter((c) => !doomed.has(c.id)));
+    const cues = cuesAfterRemoval(get().cues, doomed);
     set({
       cues,
       selectedCueId: doomed.has(get().selectedCueId ?? "") ? null : get().selectedCueId,
-      playheadIndex: Math.min(get().playheadIndex, Math.max(0, cues.length - 1)),
+      selectedCueIds: get().selectedCueIds.filter((id) => !doomed.has(id)),
+      recentCueIds: get().recentCueIds.filter((id) => !doomed.has(id)),
       missingCueIds: get().missingCueIds.filter((id) => !doomed.has(id)),
       cueLoadErrors: Object.fromEntries(
         Object.entries(get().cueLoadErrors).filter(([id]) => !doomed.has(id)),
@@ -540,20 +725,45 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  duplicateCue: (cueId) => {
+  duplicateCue: (cueId) => get().duplicateCues([cueId]),
+
+  duplicateCues: (cueIds) => {
     const { cues } = get();
-    const index = cues.findIndex((c) => c.id === cueId);
-    if (index < 0) return;
+    const chosen = new Set(cueIds);
+    const copies: { cue: Cue; sourceId: string }[] = [];
+    const next: Cue[] = [];
+    for (const cue of cues) {
+      next.push(cue);
+      if (chosen.has(cue.id)) {
+        const copy = { ...cue, id: crypto.randomUUID(), pageBreak: false };
+        copies.push({ cue: copy, sourceId: cue.id });
+        next.push(copy);
+      }
+    }
+    if (copies.length === 0) return;
+
     pushHistory(get, set);
-
-    const copy: Cue = { ...cues[index], id: crypto.randomUUID() };
-    audioEngine.cloneBuffer(cues[index].id, copy.id);
-
-    const next = [...cues.slice(0, index + 1), copy, ...cues.slice(index + 1)];
     set({
       cues: renumber(next),
-      selectedCueId: copy.id,
-      selectedCueIds: [copy.id],
+      selectedCueId: copies[copies.length - 1].cue.id,
+      selectedCueIds: copies.map(({ cue }) => cue.id),
+      dirty: true,
+    });
+    for (const { cue, sourceId } of copies) {
+      if (!audioEngine.cloneBuffer(sourceId, cue.id) && cue.filePath) {
+        void loadCueAudioFile(cue.id, cue.filePath, get, set);
+      }
+    }
+  },
+
+  togglePageBreak: (cueId) => {
+    const { cues, mode } = get();
+    if (mode !== "edit") return;
+    const pad = getPadPages(cues).byCueId.get(cueId);
+    if (!pad || pad.start === "first" || pad.start === "automatic") return;
+    pushHistory(get, set);
+    set({
+      cues: cues.map((cue) => cue.id === cueId ? { ...cue, pageBreak: !cue.pageBreak } : cue),
       dirty: true,
     });
   },
@@ -574,7 +784,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       ...createCue(0),
       id: crypto.randomUUID(),
       shortcutOf: targetId,
-      padEnabled: cues[index].padEnabled,
     };
 
     const next = [...cues.slice(0, index + 1), shortcut, ...cues.slice(index + 1)];
@@ -584,16 +793,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedCueIds: [shortcut.id],
       dirty: true,
     });
-  },
-
-  moveCue: (cueId, direction) => {
-    const cues = [...get().cues];
-    const index = cues.findIndex((c) => c.id === cueId);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= cues.length) return;
-    pushHistory(get, set);
-    [cues[index], cues[target]] = [cues[target], cues[index]];
-    set({ cues: renumber(cues), dirty: true });
   },
 
   moveCueToIndex: (cueId, dropIndex) => {
@@ -613,6 +812,72 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ cues: renumber(cues), dirty: true });
   },
 
+  moveCuesToIndex: (cueIds, dropIndex, options) => {
+    const { cues, selectedCueIds, selectedCueId } = get();
+    const movedIds = new Set(cueIds);
+    const moved = cues.filter((cue) => movedIds.has(cue.id));
+    if (moved.length === 0) return;
+
+    const slot = Math.max(0, Math.min(dropIndex, cues.length));
+    const insertIndex = cues.slice(0, slot).filter((cue) => !movedIds.has(cue.id)).length;
+    const newPage = options?.newPage === true;
+    if (newPage && moved.length === 1 && cues[insertIndex] === moved[0]) {
+      if (!moved[0].pageBreak) get().togglePageBreak(moved[0].id);
+      return;
+    }
+
+    // A slot normally means "before the next cue". If that cue is moving,
+    // the drop can only be anchored after the preceding cue.
+    const before = !options?.after && slot < cues.length && !movedIds.has(cues[slot].id);
+    const anchor = cues[before ? slot : slot - 1];
+    const { pages, byCueId } = getPadPages(cues);
+    const destPageIndex = anchor ? byCueId.get(anchor.id)?.pageIndex ?? 0 : 0;
+    const next = cues.filter((cue) => !movedIds.has(cue.id));
+    next.splice(insertIndex, 0, ...moved);
+    const indices = new Map(next.map((cue, index) => [cue.id, index]));
+
+    for (const page of pages.slice(1)) {
+      const first = page.pads[0].cue;
+      if (first.pageBreak && movedIds.has(first.id)) {
+        const survivor = page.pads.find(({ cue }) => !movedIds.has(cue.id));
+        const index = survivor ? indices.get(survivor.cue.id) ?? 0 : 0;
+        if (index > 0) setPageBreak(next, index, true);
+      }
+    }
+
+    if (destPageIndex > 0) {
+      const survivor = pages[destPageIndex].pads.find(({ cue }) => !movedIds.has(cue.id));
+      if (survivor && !getPadPages(next).byCueId.get(survivor.cue.id)?.start) {
+        setPageBreak(next, indices.get(survivor.cue.id)!, true);
+      }
+    }
+
+    for (let index = insertIndex; index < insertIndex + moved.length; index++) {
+      setPageBreak(next, index, false);
+    }
+    const nextCueIndex = before ? insertIndex + moved.length : next.length;
+    // Only a break that existed on the anchor before the move is transferred.
+    if (newPage || (before && anchor.pageBreak)) {
+      applyInsertionPageBreaks(next, insertIndex, nextCueIndex, newPage);
+    } else {
+      setPageBreak(next, 0, false);
+    }
+
+    const ids = moved.map((cue) => cue.id);
+    const lastId = ids[ids.length - 1];
+    if (next.every((cue, index) =>
+      cue.id === cues[index].id && Boolean(cue.pageBreak) === Boolean(cues[index].pageBreak))) {
+      if (selectedCueId !== lastId || ids.length !== selectedCueIds.length ||
+          ids.some((id, index) => id !== selectedCueIds[index])) {
+        set({ selectedCueIds: ids, selectedCueId: lastId });
+      }
+      return;
+    }
+
+    pushHistory(get, set);
+    set({ cues: renumber(next), selectedCueIds: ids, selectedCueId: lastId, dirty: true });
+  },
+
   selectRelative: (delta) => {
     const { cues, selectedCueId } = get();
     if (cues.length === 0) return;
@@ -621,24 +886,42 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ selectedCueId: cues[next].id });
   },
 
-  updateCue: (cueId, patch) => {
+  updateCue: (cueId, patch, markDirty = true) => {
     const cues = get().cues.map((c) => (c.id === cueId ? { ...c, ...patch } : c));
-    set({ cues, dirty: true });
+    set(markDirty ? { cues, dirty: true } : { cues });
     const updated = cues.find((c) => c.id === cueId);
     if (updated) audioEngine.syncCueSettings(updated);
   },
 
   setMasterVolumeDb: (db) => {
-    audioEngine.setMasterVolumeDb(db);
-    set({ masterVolumeDb: db });
+    if (Number.isNaN(db)) return;
+    const clamped = Math.max(-60, Math.min(12, db));
+    audioEngine.setMasterVolumeDb(clamped);
+    set({ masterVolumeDb: clamped });
   },
 
-  setPadLayout: (label) => {
-    saveSettings({ padLayoutLabel: label });
-    set({ padLayoutLabel: label, padBank: 0 });
+  setLowered: (on) => {
+    audioEngine.setLowered(on);
+    set({ lowered: on });
   },
 
-  setPadBank: (bank) => set({ padBank: bank }),
+  noteRecentCue: (cueId) => {
+    if (!get().cues.some((cue) => cue.id === cueId)) return;
+    set({ recentCueIds: [cueId, ...get().recentCueIds.filter((id) => id !== cueId)].slice(0, 3) });
+  },
+
+  nudgeCueVolume: (cueId, deltaDb) => {
+    const cue = get().cues.find((c) => c.id === cueId);
+    if (!cue || Number.isNaN(deltaDb)) return;
+    get().updateCue(cueId, { volumeDb: Math.max(-60, Math.min(24, cue.volumeDb + deltaDb)) });
+  },
+
+  setPadPage: (page) => set({ padPage: page }),
+
+  setRefEnabled: (on) => {
+    saveSettings({ refEnabled: on });
+    set({ refEnabled: on });
+  },
 
   setVolumeEnvelopeEnabled: (on) => {
     saveSettings({ volumeEnvelopeEnabled: on });
@@ -655,33 +938,96 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ keyboardMode: on });
   },
 
-  toggleKeyboardVisible: () => set({ keyboardVisible: !get().keyboardVisible }),
-
-  setKeyboardPage: (page) => set({ keyboardPage: page }),
+  toggleKeyboardVisible: () => {},
 
   triggerByKeyboard: (code) => {
-    const { cues, keyboardPage } = get();
-    const padIndex = padIndexForKeyCode(code, keyboardPage);
-    if (padIndex === undefined) return;
-    const cue = cueAtPad(cues, padIndex);
+    const slot = padSlotForKeyCode(code);
+    if (slot === undefined) return;
+    const { cues, padPage } = get();
+    const { pages } = getPadPages(cues);
+    const cue = pages[Math.min(padPage, pages.length - 1)]?.pads[slot]?.cue;
     if (!cue) return;
-    audioEngine.resume();
-    // A shortcut drives its target's playback, but still advances the running
-    // order past its OWN row — that is where the operator is in the sheet.
-    audioEngine.triggerCue(resolveCue(cues, cue));
-    set({ playheadIndex: cues.findIndex((c) => c.id === cue.id) + 1 });
+    return fireTrigger(cue.id);
+  },
+
+  pickScript: async () => {
+    const loadId = scriptLoadId;
+    let selection: Awaited<ReturnType<typeof pickScriptPdf>>;
+    try {
+      selection = await pickScriptPdf();
+    } catch (error) {
+      if (loadId === scriptLoadId) set({ lastError: "台本を選べませんでした: " + String(error) });
+      return false;
+    }
+    if (!selection || loadId !== scriptLoadId) return false;
+    await get().attachScript(selection.path, selection.file);
+    return true;
+  },
+
+  attachScript: async (path, file) => {
+    const script = { path, trimMargins: false };
+    set({ script, scriptStatus: "loading", scriptBytes: null, scriptHidden: false, dirty: true });
+    await loadAttachedScript(script, get().sheetPath, set, file);
+  },
+
+  requestShow: () => {
+    const { script, cues, sheetPath } = get();
+    if (!script && cues.length > 0 && !skipsScriptAsk(sheetPath)) {
+      set({ scriptAsk: true });
+      return;
+    }
+    get().setMode("show");
+  },
+
+  answerScriptAsk: async (answer, dontAskAgain) => {
+    set({ scriptAsk: false });
+    if (dontAskAgain) rememberSkipScriptAsk(get().sheetPath);
+    if (answer === "cancel") return;
+    if (answer === "attach") {
+      // Stay in prep when the picker is cancelled.
+      if (!(await get().pickScript())) return;
+    }
+    get().setMode("show");
+  },
+
+  setScriptTrimMargins: (on) => {
+    const { script } = get();
+    if (script && script.trimMargins !== on) set({ script: { ...script, trimMargins: on }, dirty: true });
+  },
+
+  setScriptBrightness: (percent) => {
+    if (Number.isNaN(percent)) return;
+    const scriptBrightness = clampScriptBrightness(percent);
+    saveSettings({ scriptBrightness });
+    set({ scriptBrightness });
+  },
+
+  setScriptHidden: (scriptHidden) => {
+    set({ scriptHidden });
+  },
+
+  setDarkMode: (darkMode) => {
+    saveSettings({ darkMode });
+    set({ darkMode });
   },
 
   newSheet: () => {
+    sheetRevision++;
+    scriptLoadId++;
     audioEngine.stopAll();
     for (const cue of get().cues) audioEngine.removeCue(cue.id);
     clearSession();
     set({
       cues: [],
       selectedCueId: null,
+      selectedCueIds: [],
+      padPage: 0,
+      recentCueIds: [],
       sheetName: "新しいキューシート",
       sheetPath: null,
-      playheadIndex: 0,
+      script: null,
+      scriptStatus: "none",
+      scriptBytes: null,
       missingCueIds: [],
       cueLoadErrors: {},
       undoStack: [],
@@ -696,55 +1042,60 @@ export const useAppStore = create<AppState>((set, get) => ({
     const path = await pickSheetToOpen();
     if (!path) return;
     let cues: Cue[];
+    let notice: string | null;
     let sheetNameFromFile: string | undefined;
+    let script: ScriptAttachment | null;
     try {
       const sheet = JSON.parse(await readSheetText(path)) as CueSheet;
       if (!Array.isArray(sheet.cues)) throw new Error("キューの一覧が見つかりません");
-      cues = sheet.cues.map((c, i) => normalizeCue({ ...c, no: c.no ?? i + 1 }));
+      notice = legacyNotice(sheet.cues);
+      cues = dedupeCueIds(sheet.cues.map((c, i) => normalizeCue({ ...c, no: c.no ?? i + 1 })));
       sheetNameFromFile = sheet.name;
+      script = normalizeScript(sheet.script);
     } catch (e) {
       console.error("Failed to open sheet", e);
       set({ lastError: `キューシートを開けませんでした: ${String(e)}` });
       return;
     }
+    sheetRevision++;
     for (const cue of get().cues) audioEngine.removeCue(cue.id);
     set({
       lastError: null,
+      statusNotice: notice,
       cues,
       sheetName: sheetNameFromPath(path) ?? sheetNameFromFile ?? "名称未設定",
       sheetPath: path,
+      script,
+      scriptStatus: script ? "loading" : "none",
+      scriptBytes: null,
       selectedCueId: null,
-      playheadIndex: 0,
+      selectedCueIds: [],
+      padPage: 0,
+      recentCueIds: [],
       missingCueIds: [],
       cueLoadErrors: {},
       undoStack: [],
       redoStack: [],
       dirty: false,
     });
-    // A sheet only records where its audio lived on the machine that saved
-    // it, so a sheet from someone else always misses on that path. Before
-    // loading, look for the same filename beside the sheet (or its 音源
-    // folder) — where a bundle made by exportSheetWithAudio puts copies.
-    const sheetDir = await dirnamePath(path).catch(() => null);
-    const entries: Array<{ cueId: string; path: string }> = [];
-    for (const cue of cues) {
-      const resolvedPath = await resolveCueAudioPath(cue.filePath, cue.fileName, sheetDir);
-      if (resolvedPath !== cue.filePath) get().updateCue(cue.id, { filePath: resolvedPath });
-      entries.push({ cueId: cue.id, path: resolvedPath });
-    }
-    await loadCueAudioFiles(entries, get, set);
-    set({ dirty: false });
+    if (notice) expireStatusNotice(notice);
+    await Promise.all([
+      searchAndLoadCueAudio(cues, path, get, set),
+      loadAttachedScript(script, path, set),
+    ]);
   },
 
   saveSheet: async (forcePicker = false) => {
-    const state = get();
+    const revision = sheetRevision;
+    let state = get();
     let path = state.sheetPath;
     if (!path || forcePicker) {
       path = await pickSheetToSave(`${state.sheetName}.cuesheet`);
-      if (!path) return;
+      if (!path || revision !== sheetRevision) return;
+      state = get();
     }
     const sheetName = sheetNameFromPath(path) ?? state.sheetName;
-    const sheet: CueSheet = { version: 2, name: sheetName, cues: state.cues };
+    const sheet: CueSheet = { version: 2, name: sheetName, cues: state.cues, script: state.script };
     try {
       await writeSheetText(path, JSON.stringify(sheet, null, 2));
     } catch (e) {
@@ -753,7 +1104,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ lastError: `保存できませんでした: ${String(e)}` });
       return;
     }
-    set({ sheetName, sheetPath: path, dirty: false, lastError: null });
+    if (revision !== sheetRevision) return;
+    const current = get();
+    set({
+      sheetName,
+      sheetPath: path,
+      dirty: current.cues !== state.cues || current.script !== state.script,
+      lastError: null,
+    });
   },
 
   exportSheetWithAudio: async () => {
@@ -783,7 +1141,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    const sheet: CueSheet = { version: 2, name: state.sheetName, cues: exportedCues };
+    const sheet: CueSheet = { version: 2, name: state.sheetName, cues: exportedCues, script: state.script };
     const sheetPath = await joinPath(destDir, `${state.sheetName}.cuesheet`);
     try {
       await writeSheetText(sheetPath, JSON.stringify(sheet, null, 2));
@@ -799,83 +1157,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  /**
-   * One press = one step. First press starts the cue at the playhead, the next
-   * ends it and moves on. A cue that finishes on its own advances by itself
-   * (see autoAdvance), so short effects only need the one press.
-   */
-  advanceStep: () => {
-    const { cues, playheadIndex, stepFired, lastStepAt } = get();
-    const cue = cues[playheadIndex];
-    if (!cue) return;
+  advanceStep: () => {},
+  setPlayhead: () => {},
 
-    // Guard against a double-tap instantly undoing the press that started a cue.
-    const now = Date.now();
-    if (now - lastStepAt < STEP_COOLDOWN_MS) return;
-    set({ lastStepAt: now });
-
-    if (!stepFired) {
-      audioEngine.resume();
-      audioEngine.triggerCue(resolveCue(cues, cue));
-      set({ stepFired: true });
-      return;
-    }
-
-    audioEngine.stopCue(resolveCue(cues, cue));
-    set({ playheadIndex: Math.min(playheadIndex + 1, cues.length), stepFired: false });
+  stopAll: () => {
+    if (get().mode === "show") audioEngine.stopAll(500);
+    else audioEngine.stopAll();
   },
 
-  autoAdvance: () => {
-    const { cues, playheadIndex, stepFired } = get();
-    if (!stepFired) return;
-    set({ playheadIndex: Math.min(playheadIndex + 1, cues.length), stepFired: false });
-  },
-
-  setPlayhead: (index) =>
-    set({ playheadIndex: Math.max(0, Math.min(index, get().cues.length)), stepFired: false }),
-
-  stopAll: () => audioEngine.stopAll(),
-
-  setManualDucking: (on) => {
-    const { duckHoldEnabled, duckHoldDb, duckHoldDownMs, duckHoldUpMs } = get();
-    if (on && !duckHoldEnabled) return;
-    audioEngine.setManualDuckDb(on ? duckHoldDb : 0, on ? duckHoldDownMs : duckHoldUpMs);
-    set({ manualDucking: on });
-  },
-
-  setDuckHoldEnabled: (on) => {
-    saveSettings({ duckHoldEnabled: on });
-    // Turning it off mid-hold would otherwise strand the show ducked.
-    if (!on && get().manualDucking) {
-      audioEngine.setManualDuckDb(0, get().duckHoldUpMs);
-      set({ manualDucking: false });
-    }
-    set({ duckHoldEnabled: on });
-  },
-
-  setDuckHoldDb: (db) => {
-    const clamped = Math.max(-60, Math.min(0, db));
-    saveSettings({ duckHoldDb: clamped });
-    set({ duckHoldDb: clamped });
-    // Audition the new depth immediately if the button happens to be held.
-    if (get().manualDucking) audioEngine.setManualDuckDb(clamped, get().duckHoldDownMs);
-  },
-
-  setDuckHoldDownMs: (ms) => {
-    const clamped = Math.max(0, Math.min(10000, Math.round(ms)));
-    saveSettings({ duckHoldDownMs: clamped });
-    set({ duckHoldDownMs: clamped });
-  },
-
-  setDuckHoldUpMs: (ms) => {
-    const clamped = Math.max(0, Math.min(10000, Math.round(ms)));
-    saveSettings({ duckHoldUpMs: clamped });
-    set({ duckHoldUpMs: clamped });
-  },
+  setManualDucking: () => {},
 
   setSettingsOpen: (open) => set({ settingsOpen: open }),
 
-  togglePad: () => set({ padVisible: !get().padVisible }),
+  togglePad: () => {},
 
   openWaveform: (cueId) => set({ waveformCueId: cueId }),
   openLoopRangeEditor: (cueId) => set({ loopRangeCueId: cueId }),
@@ -919,11 +1213,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     const prev = undoStack[undoStack.length - 1];
     set({
       cues: prev,
+      recentCueIds: get().recentCueIds.filter((id) => prev.some((cue) => cue.id === id)),
       undoStack: undoStack.slice(0, -1),
       redoStack: [...redoStack, cues].slice(-UNDO_LIMIT),
       selectedCueId: null,
       selectedCueIds: [],
-      playheadIndex: Math.min(get().playheadIndex, Math.max(0, prev.length - 1)),
       dirty: true,
     });
     reconcileAudioForCues(prev, get, set);
@@ -935,42 +1229,50 @@ export const useAppStore = create<AppState>((set, get) => ({
     const next = redoStack[redoStack.length - 1];
     set({
       cues: next,
+      recentCueIds: get().recentCueIds.filter((id) => next.some((cue) => cue.id === id)),
       redoStack: redoStack.slice(0, -1),
       undoStack: [...undoStack, cues].slice(-UNDO_LIMIT),
       selectedCueId: null,
       selectedCueIds: [],
-      playheadIndex: Math.min(get().playheadIndex, Math.max(0, next.length - 1)),
       dirty: true,
     });
     reconcileAudioForCues(next, get, set);
   },
 
   restoreSession: async () => {
-    if (!isTauri || get().cues.length > 0) return false;
+    if (!isTauri || get().cues.length > 0 || get().script) return false;
     const saved = loadSession();
-    if (!saved || saved.cues.length === 0) return false;
+    if (!saved) return false;
+    const script = normalizeScript(saved.script);
+    if (saved.cues.length === 0 && !script) return false;
 
-    const cues = saved.cues.map((c, i) => normalizeCue({ ...c, no: c.no ?? i + 1 }));
+    const notice = legacyNotice(saved.cues);
+    const cues = dedupeCueIds(saved.cues.map((c, i) => normalizeCue({ ...c, no: c.no ?? i + 1 })));
+    sheetRevision++;
     set({
       cues,
+      statusNotice: notice,
       sheetName: sheetNameFromPath(saved.sheetPath) ?? saved.sheetName,
       sheetPath: saved.sheetPath,
+      script,
+      scriptStatus: script ? "loading" : "none",
+      scriptBytes: null,
       selectedCueId: null,
-      playheadIndex: 0,
+      selectedCueIds: [],
+      padPage: 0,
+      recentCueIds: [],
       missingCueIds: [],
       cueLoadErrors: {},
       undoStack: [],
       redoStack: [],
       dirty: true,
     });
+    if (notice) expireStatusNotice(notice);
 
-    // One batch, so a filesystem that is briefly unready costs a few seconds
-    // for the whole sheet instead of a few seconds per cue.
-    await loadCueAudioFiles(
-      cues.map((cue) => ({ cueId: cue.id, path: cue.filePath })),
-      get,
-      set,
-    );
+    await Promise.all([
+      searchAndLoadCueAudio(cues, saved.sheetPath, get, set),
+      loadAttachedScript(script, saved.sheetPath, set),
+    ]);
     return true;
   },
 
@@ -986,15 +1288,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Look for the file again before reading it, so this one button covers both
     // faults that land the same way: a read that failed for a moment, and a
     // folder that has actually been moved next to the sheet.
-    const sheetDir = sheetPath ? await dirnamePath(sheetPath).catch(() => null) : null;
-    const entries: Array<{ cueId: string; path: string }> = [];
-    for (const cue of targets) {
-      const resolved = await resolveCueAudioPath(cue.filePath, cue.fileName, sheetDir);
-      if (resolved !== cue.filePath) get().updateCue(cue.id, { filePath: resolved });
-      entries.push({ cueId: cue.id, path: resolved });
-    }
-
-    await loadCueAudioFiles(entries, get, set);
+    await searchAndLoadCueAudio(targets, sheetPath, get, set);
 
     const stillFailing = get().missingCueIds.filter((id) => targets.some((c) => c.id === id)).length;
     const recovered = targets.length - stillFailing;
@@ -1005,14 +1299,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ reloadingCues: false, statusNotice: notice });
     void appendAudioLog(`reload done: ${recovered} recovered, ${stillFailing} still failing`);
 
-    window.setTimeout(() => {
-      if (get().statusNotice === notice) set({ statusNotice: null });
-    }, 8000);
+    expireStatusNotice(notice);
   },
 
   clearStatusNotice: () => set({ statusNotice: null }),
 
-  setStatusNotice: (text) => set({ statusNotice: text }),
+  setStatusNotice: (text) => {
+    set({ statusNotice: text });
+    if (text === null) window.clearTimeout(statusNoticeTimer);
+    else expireStatusNotice(text);
+  },
 
   seedDemoData: () => {
     if (isTauri || get().cues.length > 0) return;
@@ -1039,7 +1335,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       cue.volumeDb = i === 1 ? -6 : 0;
       return cue;
     });
-    set({ cues, sheetName: "春公演 (デモ)", selectedCueId: cues[0].id });
+    set({ cues, sheetName: "春公演 (デモ)", selectedCueId: cues[0].id, selectedCueIds: [cues[0].id] });
   },
 }));
 
@@ -1055,28 +1351,36 @@ if (!isTauri) {
 }
 
 let sessionWriteTimer: number | undefined;
+let recoveryWriteFailed = false;
 
 /** Write the recovery copy immediately before the WebView can be suspended. */
 export function flushRecoverySession(): void {
   if (!isTauri) return;
   const state = useAppStore.getState();
-  if (state.cues.length === 0) return;
-
   window.clearTimeout(sessionWriteTimer);
   sessionWriteTimer = undefined;
-  saveSession({
+  // Never clear here: an empty state at startup (before restoreSession has
+  // finished) must not wipe the recovery copy.
+  if (state.cues.length === 0 && !state.script) return;
+  const saved = saveSession({
     cues: state.cues,
     sheetName: state.sheetName,
     sheetPath: state.sheetPath,
+    script: state.script,
   });
+  if (!saved && !recoveryWriteFailed) {
+    const notice = "復旧用のコピーを保存できませんでした。ファイルに保存してください";
+    state.setStatusNotice(notice);
+  }
+  recoveryWriteFailed = !saved;
 }
 
 useAppStore.subscribe((state, prev) => {
   // Browser mode only ever holds synthesized demo cues, whose file paths don't
   // exist — persisting those would "recover" a sheet of broken references.
   if (!isTauri) return;
-  if (state.cues === prev.cues && state.sheetName === prev.sheetName && state.sheetPath === prev.sheetPath) return;
-  if (state.cues.length === 0) return;
+  if (state.cues === prev.cues && state.sheetName === prev.sheetName &&
+      state.sheetPath === prev.sheetPath && state.script === prev.script) return;
 
   window.clearTimeout(sessionWriteTimer);
   sessionWriteTimer = window.setTimeout(flushRecoverySession, 500);

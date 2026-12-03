@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAppStore } from "../store";
 import { END_ACTIONS, START_ACTIONS, actionLabel } from "../padLayouts";
-import { tagColorHex } from "../tagColors";
 import type { EndAction, StartAction } from "../types";
 
 /** Sentinel for "leave this field as each cue already has it". */
@@ -169,11 +168,7 @@ export function BulkActionDialog() {
                       onChange={() => toggle(cue.id)}
                     />
                     <span className="bulk-no">{cue.no}</span>
-                    <span className="bulk-tag">
-                      {cue.tagColor && (
-                        <span className="tag-dot" style={{ background: tagColorHex(cue.tagColor) }} />
-                      )}
-                    </span>
+                    <span className="bulk-tag" />
                     <span className="bulk-title">{cue.title || cue.fileName || "(音源未設定)"}</span>
                     <span className="bulk-current">{actionLabel(cue.startAction, cue.endAction)}</span>
                   </label>

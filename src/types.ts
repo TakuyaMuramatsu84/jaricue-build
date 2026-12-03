@@ -31,7 +31,6 @@ export interface Cue {
   duration: number; // seconds, decoded full duration
 
   volumeDb: number; // -60 .. +24
-  delayMs: number; // wait before playback starts after the pad is pressed
   trimInSec: number;
   trimOutSec: number; // 0 means "end of file"
   loop: boolean;
@@ -39,20 +38,12 @@ export interface Cue {
       0 means "same as the trim start/end" — i.e. no narrower range set. */
   loopRangeInSec: number;
   loopRangeOutSec: number;
-  /** Only meaningful when loop is on: instead of repeating forever, the loop
-      waits for a second press, finishes the pass it is on, then plays straight
-      through to the trim-out. A vamp — "repeat this bar until I say go". */
-  loopUntilRelease: boolean;
-  /** Only meaningful alongside loopUntilRelease: let go by itself once this
-      many passes have been heard, so a rehearsed count needs no live timing.
-      0 waits for the press. A press still cuts it short either way. */
-  loopReleaseAfter: number;
 
   fadeInMs: number;
   fadeOutMs: number;
 
-  /** Whether this cue occupies a pad. Pads are laid out in cue order. */
-  padEnabled: boolean;
+  /** Starts a new page at this cue. */
+  pageBreak?: boolean;
   startAction: StartAction;
   endAction: EndAction;
   /** Only meaningful when endAction is "pause": fade out into the pause using
@@ -66,9 +57,6 @@ export interface Cue {
   duckOthers: boolean;
   duckAmountDb: number;
 
-  /** Optional organizational colour (a CUE_TAG_COLORS value, or "" for none). */
-  tagColor: string;
-
   /**
    * When set, this cue is a SHORTCUT to the cue with this id rather than a
    * sound of its own: it occupies its own slot in the running order (and so
@@ -79,10 +67,22 @@ export interface Cue {
   shortcutOf: string;
 }
 
+export interface ScriptAttachment {
+  path: string;
+  trimMargins: boolean;
+}
+
+export function normalizeScript(value: unknown): ScriptAttachment | null {
+  if (!value || typeof value !== "object" || !("path" in value)) return null;
+  if (typeof value.path !== "string" || !value.path.trim()) return null;
+  return { path: value.path, trimMargins: "trimMargins" in value && value.trimMargins === true };
+}
+
 export interface CueSheet {
   version: 2;
   name: string;
   cues: Cue[];
+  script?: ScriptAttachment | null;
 }
 
 export type PlaybackStatus = "stopped" | "playing" | "paused";
@@ -96,55 +96,129 @@ export function createCue(no: number): Cue {
     fileName: "",
     duration: 0,
     volumeDb: 0,
-    delayMs: 0,
     trimInSec: 0,
     trimOutSec: 0,
     loop: false,
     loopRangeInSec: 0,
     loopRangeOutSec: 0,
-    loopUntilRelease: false,
-    loopReleaseAfter: 0,
     fadeInMs: 0,
     fadeOutMs: 3000,
-    padEnabled: true,
+    pageBreak: false,
     startAction: "play",
     endAction: "stop",
     pauseWithFade: true,
     volumePoints: [],
     duckOthers: false,
     duckAmountDb: -10,
-    tagColor: "",
     shortcutOf: "",
   };
 }
 
-/**
- * Fills in defaults for any field a cue is missing — the schema has grown
- * several times, and a .cuesheet saved by an older build won't have padAction,
- * duckOthers, loopRangeInSec, etc. A field that's merely absent from parsed JSON,
- * as opposed to explicitly null, is left alone by the spread below, so the
- * default from createCue() wins for exactly the fields the file didn't save.
- */
-export function normalizeCue(raw: Partial<Cue> & { no: number; padAction?: LegacyPadAction }): Cue {
-  const cue = { ...createCue(raw.no), ...raw };
-  // Sheets are handed between machines and occasionally hand-edited, so the one
-  // field that playback iterates over gets checked rather than trusted.
-  if (!Array.isArray(cue.volumePoints)) cue.volumePoints = [];
-  if (raw.startAction && raw.endAction) return cue;
+type RawCue = Partial<Cue> & {
+  padAction?: LegacyPadAction;
+  tagColor?: string;
+  padEnabled?: boolean;
+  delayMs?: number;
+  loopUntilRelease?: boolean;
+  loopReleaseAfter?: number;
+};
 
-  switch (raw.padAction) {
+export function countLegacyLoopReleases(cues: RawCue[]): number {
+  return cues.filter((cue) => cue?.loop === true && cue.loopUntilRelease === true).length;
+}
+
+/** 0.3.0 で読み捨てる「パッドに出さない」（padEnabled: false）のキューの数。 */
+export function countLegacyHiddenPads(cues: RawCue[]): number {
+  return cues.filter((cue) => cue?.padEnabled === false).length;
+}
+
+/** 0.3.0 で読み捨てる「遅れて鳴らす」（delayMs > 0）のキューの数。 */
+export function countLegacyDelays(cues: RawCue[]): number {
+  return cues.filter((cue) => typeof cue?.delayMs === "number" && cue.delayMs > 0).length;
+}
+
+/**
+ * 同じ id のキューが 2 つ以上あると、別のパッドが同じ音を共有してしまう。
+ * 2 つめ以降に新しい id を振る（連動の参照は最初のキューを指したまま）。
+ */
+export function dedupeCueIds(cues: Cue[]): Cue[] {
+  const seen = new Set<string>();
+  return cues.map((cue) => {
+    if (!seen.has(cue.id)) {
+      seen.add(cue.id);
+      return cue;
+    }
+    let id = crypto.randomUUID();
+    while (seen.has(id)) id = crypto.randomUUID();
+    seen.add(id);
+    return { ...cue, id };
+  });
+}
+
+const START_ACTION_VALUES: readonly StartAction[] = ["play", "fade", "switch"];
+const END_ACTION_VALUES: readonly EndAction[] = ["stop", "fade", "pause"];
+
+function finiteIn(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function validPoint(point: unknown): point is VolumePoint {
+  if (!point || typeof point !== "object" || Array.isArray(point)) return false;
+  const p = point as Partial<VolumePoint>;
+  return finiteIn(p.atSec, 0, Infinity) && finiteIn(p.db, -60, 24) && finiteIn(p.rampMs, 0, Infinity);
+}
+
+/**
+ * Values that are present but unusable — a hand-edited sheet with "三秒" for a
+ * trim, a null in the ride, an unknown action — go back to their defaults
+ * (05-16, 09-付録 表 D). Left as they were, they reached the audio source as
+ * NaN or threw inside the progress loop, which stalls every cue's progress
+ * and ducking, not just the broken one.
+ */
+function repairValues(cue: Cue): Cue {
+  const d = createCue(1);
+  const fix = <K extends keyof Cue>(key: K, ok: boolean) => {
+    if (!ok) cue[key] = d[key];
+  };
+  fix("duration", finiteIn(cue.duration, 0, Infinity));
+  fix("volumeDb", finiteIn(cue.volumeDb, -60, 24));
+  fix("trimInSec", finiteIn(cue.trimInSec, 0, Infinity));
+  fix("trimOutSec", finiteIn(cue.trimOutSec, 0, Infinity));
+  fix("loopRangeInSec", finiteIn(cue.loopRangeInSec, 0, Infinity));
+  fix("loopRangeOutSec", finiteIn(cue.loopRangeOutSec, 0, Infinity));
+  fix("fadeInMs", finiteIn(cue.fadeInMs, 0, Infinity));
+  fix("fadeOutMs", finiteIn(cue.fadeOutMs, 0, Infinity));
+  fix("duckAmountDb", finiteIn(cue.duckAmountDb, -60, 0));
+  fix("startAction", START_ACTION_VALUES.includes(cue.startAction));
+  fix("endAction", END_ACTION_VALUES.includes(cue.endAction));
+  fix("loop", typeof cue.loop === "boolean");
+  fix("pauseWithFade", typeof cue.pauseWithFade === "boolean");
+  fix("duckOthers", typeof cue.duckOthers === "boolean");
+  for (const key of ["title", "filePath", "fileName", "shortcutOf"] as const) fix(key, typeof cue[key] === "string");
+  fix("id", typeof cue.id === "string" && cue.id !== "");
+  cue.volumePoints = Array.isArray(cue.volumePoints) ? cue.volumePoints.filter(validPoint) : [];
+  return cue;
+}
+
+/** Fill in missing defaults, discard retired fields, and repair broken values. */
+export function normalizeCue(raw: RawCue & { no: number }): Cue {
+  const { padAction, tagColor, padEnabled, delayMs, loopUntilRelease, loopReleaseAfter, ...fields } = raw;
+  const cue: Cue = { ...createCue(raw.no), ...fields, pageBreak: raw.pageBreak === true };
+  if (raw.startAction && raw.endAction) return repairValues(cue);
+
+  switch (padAction) {
     case "sf":
-      return { ...cue, startAction: "play", endAction: "fade" };
+      return repairValues({ ...cue, startAction: "play", endAction: "fade" });
     case "sw":
-      return { ...cue, startAction: "switch", endAction: (raw.fadeOutMs ?? 0) > 0 ? "fade" : "stop" };
+      return repairValues({ ...cue, startAction: "switch", endAction: (raw.fadeOutMs ?? 0) > 0 ? "fade" : "stop" });
     case "pp":
-      return { ...cue, startAction: "play", endAction: "pause" };
+      return repairValues({ ...cue, startAction: "play", endAction: "pause" });
     case "fi":
-      return { ...cue, startAction: "fade", endAction: "stop" };
+      return repairValues({ ...cue, startAction: "fade", endAction: "stop" });
     case "fo":
-      return { ...cue, startAction: "play", endAction: "fade" };
+      return repairValues({ ...cue, startAction: "play", endAction: "fade" });
     default:
-      return { ...cue, startAction: "play", endAction: "stop" };
+      return repairValues({ ...cue, startAction: "play", endAction: "stop" });
   }
 }
 
@@ -176,28 +250,38 @@ export function volumeOffsetDbAt(points: VolumePoint[], positionSec: number): nu
   return prevDb;
 }
 
-/**
- * Pads follow the cue order: the Nth pad-enabled cue owns pad N.
- * Nothing is assigned by hand, so inserting a cue reflows every pad after it.
- */
-export function padIndexOf(cues: Cue[], cueId: string): number | undefined {
-  let index = 0;
-  for (const cue of cues) {
-    if (!cue.padEnabled) continue;
-    if (cue.id === cueId) return index;
-    index++;
-  }
-  return undefined;
+export const PAD_COLUMNS = 4;
+export const PAD_PAGE_SIZE = 16;
+
+type PageStart = "first" | "automatic" | "manual";
+
+export interface PadPosition {
+  number: number;
+  pageIndex: number;
+  start: PageStart | null;
 }
 
-export function cueAtPad(cues: Cue[], padIndex: number): Cue | undefined {
-  let index = 0;
+/** Pad numbers run across pages in cue order. */
+export function getPadPages(cues: Cue[]) {
+  type Pad = { cue: Cue; number: number };
+  const pages: { pads: Pad[] }[] = [];
+  const byCueId = new Map<string, PadPosition>();
+  let page: (typeof pages)[number] | undefined;
+  let number = 0;
   for (const cue of cues) {
-    if (!cue.padEnabled) continue;
-    if (index === padIndex) return cue;
-    index++;
+    let start: PageStart | null = null;
+    if (!page) start = "first";
+    else if (page.pads.length === PAD_PAGE_SIZE) start = "automatic";
+    else if (cue.pageBreak) start = "manual";
+
+    if (!page || start) {
+      page = { pads: [] };
+      pages.push(page);
+    }
+    page.pads.push({ cue, number: ++number });
+    byCueId.set(cue.id, { number, pageIndex: pages.length - 1, start });
   }
-  return undefined;
+  return { pages, byCueId };
 }
 
 /**

@@ -49,15 +49,35 @@ function rampParamDb(ctx: AudioContext, param: AudioParam, fromDb: number, toDb:
 export interface CueProgress {
   status: PlaybackStatus;
   positionSec: number;
-  /** Mid fade-out: still audible, but on its way out. */
+  /** Mid fade-in (a start or a resume): still on its way up. S5. */
+  fadingIn: boolean;
+  /** Mid fade-out: still audible, but on its way out. With "playing" it is
+      S7 (a press restarts it); with "paused" it is S8 (a press resumes it). */
   fadingOut: boolean;
-  /** Repeating its loop range and waiting for the press that lets it go on. */
-  vamping: boolean;
-  /** Which pass of the loop range is sounding, 1-based. 0 before the first. */
-  loopPass: number;
 }
 
+/**
+ * What one pad press did. The caller needs it because a press on a cue that
+ * cannot sound must still be shown as received — and must never be carried
+ * out later by itself (05-03).
+ * - started / restarted: began from the top (restarted = it was fading out, S7)
+ * - ended: ended the way the cue ends (stop, fade out, or pause)
+ * - resumed: came back from a pause (S8 or S9)
+ * - noBuffer: no decoded audio for it (still loading, or failed to load)
+ * - suspended: the audio output could not be woken; nothing was played
+ */
+export type TriggerResult = "started" | "restarted" | "ended" | "resumed" | "noBuffer" | "suspended";
+
 type ProgressListener = (cueId: string, progress: CueProgress) => void;
+
+/** The show screen's 「下げる」: how far, and how fast down and back up (2026-12-02). */
+/** How long a stopped source takes to go silent: short enough to read as
+    instant, long enough not to click. */
+const RELEASE_MS = 12;
+
+export const LOWER_DB = -12;
+const LOWER_DOWN_MS = 700;
+const LOWER_UP_MS = 500;
 
 /** How long a duck (and its release) takes to fade, regardless of cue fade settings. */
 const DUCK_RAMP_SEC = 0.25;
@@ -98,18 +118,20 @@ class CuePlayback {
   /** Last offset actually written, so a steady stretch schedules nothing. */
   private envelopeDb = 0;
   private sourceNode: AudioBufferSourceNode | null = null;
+  /** The source's own gain, between it and gainNode, so a stopped source can
+      be let go on its own short ramp (see stopSourceOnly). */
+  private voiceNode: GainNode | null = null;
 
   status: PlaybackStatus = "stopped";
   private pausedAtSec = 0;
   private playbackStartCtxTime = 0;
   private playbackStartOffsetSec = 0;
-  private pendingDelayTimer: number | null = null;
-  private pauseFadeTimer: number | null = null;
-  private fading = false;
+  /** The one gain fade in progress (in, out, pause or resume), if any. Every
+      fade goes through beginFade(), which cancels the one before it, so a
+      timer left over from an earlier fade can never end a later one (05-09). */
+  private fadeTimer: number | null = null;
+  fadingIn = false;
   fadingOut = false;
-  /** Set once a vamp has been let go: the native loop is off and the source is
-      running out to the trim-out, so the position math goes linear again. */
-  private loopReleased = false;
 
   cue: Cue;
 
@@ -143,20 +165,6 @@ class CuePlayback {
     this.envelopeDb = target;
   }
 
-  /**
-   * Let a counted vamp go by itself.
-   *
-   * Called during the pass that should be the last: releasing mid-pass is how
-   * the loop ends cleanly, since the source plays the pass out before carrying
-   * on. So asking for four passes releases while the fourth is sounding, and
-   * four are heard.
-   */
-  autoReleaseIfCounted() {
-    const after = this.cue.loopReleaseAfter;
-    if (after <= 0 || !this.isVamping()) return;
-    if (this.loopPassCount() >= after) this.releaseLoop();
-  }
-
   /** Back to a flat level, with no ramp — for a cue that has stopped. */
   private resetVolumeEnvelope() {
     if (this.envelopeDb === 0) return;
@@ -176,7 +184,7 @@ class CuePlayback {
 
   private applyStaticSettings() {
     // Only snap gain when not mid-fade (fades manage gain themselves while active)
-    if (!this.fading) {
+    if (this.fadeTimer === null) {
       this.gainNode.gain.cancelScheduledValues(this.ctx.currentTime);
       this.gainNode.gain.setValueAtTime(dbToGain(this.cue.volumeDb), this.ctx.currentTime);
     }
@@ -189,18 +197,51 @@ class CuePlayback {
     return { inSec, outSec: Math.max(outSec, inSec + 0.001) };
   }
 
-  private clearPendingDelay() {
-    if (this.pendingDelayTimer !== null) {
-      window.clearTimeout(this.pendingDelayTimer);
-      this.pendingDelayTimer = null;
+  /** Forget the fade in progress. Its gain ramp is left alone: whoever calls
+      this either starts a new ramp from the current level or stops the source. */
+  private clearFade() {
+    if (this.fadeTimer !== null) {
+      window.clearTimeout(this.fadeTimer);
+      this.fadeTimer = null;
     }
+    this.fadingIn = false;
+    this.fadingOut = false;
   }
 
-  private clearPauseFadeTimer() {
-    if (this.pauseFadeTimer !== null) {
-      window.clearTimeout(this.pauseFadeTimer);
-      this.pauseFadeTimer = null;
+  /**
+   * Ramp the main gain and run `done` once the ramp has finished. The finish is
+   * checked against the audio clock, not just the JS timer: if the output
+   * stalls mid-fade the timer would fire early and cut the audible fade short
+   * (05-12), so it waits again for whatever the audio side still has left.
+   */
+  private beginFade(direction: "in" | "out", fromDb: number, toDb: number, ms: number, done?: () => void) {
+    this.clearFade();
+    // A 0 s rise is still given RELEASE_MS, like a 0 s stop: jumping the gain
+    // mid-waveform (a resume part-way into a pause fade, or a start or resume
+    // from a point that isn't silent) clicks. Short enough to read as instant,
+    // so it isn't reported as a fade-in either.
+    this.rampGainDb(fromDb, toDb, ms <= 0 && direction === "in" ? RELEASE_MS : ms);
+    if (ms <= 0) {
+      done?.();
+      return;
     }
+    this.fadingIn = direction === "in";
+    this.fadingOut = direction === "out";
+    const endsAt = this.ctx.currentTime + ms / 1000;
+    const check = () => {
+      // Settled by the audio clock alone: a timer that fires a few ms early
+      // waits again rather than calling the fade done before the ramp is.
+      const leftMs = (endsAt - this.ctx.currentTime) * 1000;
+      if (leftMs > 0) {
+        this.fadeTimer = window.setTimeout(check, Math.max(leftMs, 4));
+        return;
+      }
+      this.fadeTimer = null;
+      this.fadingIn = false;
+      this.fadingOut = false;
+      done?.();
+    };
+    this.fadeTimer = window.setTimeout(check, ms);
   }
 
   private rampGainDb(fromDb: number, toDb: number, ms: number) {
@@ -223,13 +264,12 @@ class CuePlayback {
   private startSource(offsetSec: number, fadeInMs: number) {
     const { inSec, outSec } = this.trimBounds();
     const clampedOffset = Math.max(inSec, Math.min(offsetSec, outSec));
-    // A fresh source always starts out looping again, even if the last one was
-    // let go — otherwise a vamp could only ever be used once per launch.
-    this.loopReleased = false;
 
     const source = this.ctx.createBufferSource();
     source.buffer = this.buffer;
-    source.connect(this.gainNode);
+    const voice = this.ctx.createGain();
+    source.connect(voice);
+    voice.connect(this.gainNode);
 
     if (this.cue.loop) {
       source.loop = true;
@@ -243,23 +283,21 @@ class CuePlayback {
     }
 
     source.onended = () => {
-      if (this.sourceNode === source) {
-        this.sourceNode = null;
-        this.status = "stopped";
-      }
+      if (this.sourceNode !== source) return;
+      this.sourceNode = null;
+      this.voiceNode = null;
+      source.disconnect();
+      voice.disconnect();
+      this.clearFade();
+      // Ran out while fading to a pause (a short SE, 05-08): it is still a
+      // paused cue, parked at the end, so the next press resumes it — which
+      // from the end means from the top, with the resume fade.
+      if (this.status === "paused") this.pausedAtSec = this.trimBounds().outSec;
+      else this.status = "stopped";
     };
 
     const now = this.ctx.currentTime;
-    this.fading = fadeInMs > 0;
-    this.fadingOut = false;
-    if (fadeInMs > 0) {
-      this.rampGainDb(MUTE_FLOOR_DB, this.cue.volumeDb, fadeInMs);
-      window.setTimeout(() => {
-        this.fading = false;
-      }, fadeInMs);
-    } else {
-      this.rampGainDb(MUTE_FLOOR_DB, this.cue.volumeDb, 0);
-    }
+    this.beginFade("in", MUTE_FLOOR_DB, this.cue.volumeDb, Math.max(0, fadeInMs));
 
     if (this.cue.loop) {
       source.start(now, clampedOffset);
@@ -268,6 +306,7 @@ class CuePlayback {
     }
 
     this.sourceNode = source;
+    this.voiceNode = voice;
     this.playbackStartCtxTime = now;
     this.playbackStartOffsetSec = clampedOffset;
     this.status = "playing";
@@ -276,77 +315,11 @@ class CuePlayback {
     this.syncVolumeEnvelope(true);
   }
 
-  /** Pressed, but its delay has not run out: "playing" with nothing sounding yet. */
-  get waitingForDelay(): boolean {
-    return this.pendingDelayTimer !== null;
-  }
-
-  /** Repeating its loop range, waiting to be let go. */
-  isVamping(): boolean {
-    return (
-      this.status === "playing" &&
-      this.cue.loop &&
-      this.cue.loopUntilRelease &&
-      !this.loopReleased &&
-      this.sourceNode !== null
-    );
-  }
-
-  /** Which pass of the loop range is sounding (1-based; 0 during the intro). */
-  loopPassCount(): number {
-    if (!this.isVamping()) return 0;
-    const { inSec, outSec } = this.trimBounds();
-    const { loopStart, loopEnd } = this.loopBounds(inSec, outSec);
-    const elapsed = this.ctx.currentTime - this.playbackStartCtxTime;
-    const introSpan = loopStart - this.playbackStartOffsetSec;
-    if (elapsed < introSpan) return 0;
-    const loopSpan = loopEnd - loopStart;
-    if (loopSpan <= 0) return 0;
-    return Math.floor((elapsed - introSpan) / loopSpan) + 1;
-  }
-
-  /**
-   * Let a vamp go. Clearing `loop` on a live source doesn't cut anything — the
-   * source simply stops wrapping at loopEnd, so the pass that is sounding plays
-   * out in full and runs straight on into the rest of the take. That is what
-   * makes the join seamless: the source never stops, so there is nothing to
-   * click. From here the position is linear again, so the start reference is
-   * rebased to now and the end scheduled by hand (a looping source was started
-   * without a duration, so nothing would otherwise stop it at the trim-out).
-   */
-  releaseLoop(): boolean {
-    if (!this.isVamping() || !this.sourceNode) return false;
-    const { outSec } = this.trimBounds();
-    const now = this.ctx.currentTime;
-    const pos = this.livePositionSec();
-
-    this.sourceNode.loop = false;
-    this.loopReleased = true;
-    this.playbackStartCtxTime = now;
-    this.playbackStartOffsetSec = pos;
-    try {
-      this.sourceNode.stop(now + Math.max(0, outSec - pos));
-    } catch {
-      // already scheduled or stopped
-    }
-    return true;
-  }
-
   /** Play from the trim-in point. */
   play(fadeInMs = 0) {
-    this.clearPendingDelay();
     this.stopSourceOnly();
     const { inSec } = this.trimBounds();
-    const delay = Math.max(0, this.cue.delayMs);
-    if (delay > 0) {
-      this.status = "playing";
-      this.pendingDelayTimer = window.setTimeout(() => {
-        this.pendingDelayTimer = null;
-        this.startSource(inSec, fadeInMs);
-      }, delay);
-    } else {
-      this.startSource(inSec, fadeInMs);
-    }
+    this.startSource(inSec, fadeInMs);
   }
 
   /**
@@ -358,7 +331,7 @@ class CuePlayback {
   private reachablePosition(positionSec: number): number {
     const { inSec, outSec } = this.trimBounds();
     let ceiling = outSec;
-    if (this.cue.loop && !this.loopReleased) ceiling = this.loopBounds(inSec, outSec).loopEnd;
+    if (this.cue.loop) ceiling = this.loopBounds(inSec, outSec).loopEnd;
     return Math.max(inSec, Math.min(positionSec, ceiling - 0.01));
   }
 
@@ -368,11 +341,8 @@ class CuePlayback {
    * sound should begin exactly where it was asked for.
    */
   playFrom(offsetSec: number) {
-    this.clearPendingDelay();
-    this.clearPauseFadeTimer();
+    this.clearFade();
     this.stopSourceOnly();
-    this.fading = false;
-    this.fadingOut = false;
     this.startSource(this.reachablePosition(offsetSec), 0);
   }
 
@@ -386,32 +356,24 @@ class CuePlayback {
     const target = this.reachablePosition(positionSec);
 
     if (this.status === "paused") {
-      this.clearPauseFadeTimer();
+      this.clearFade();
       this.stopSourceOnly();
       this.pausedAtSec = target;
-      this.fading = false;
-      this.fadingOut = false;
       return;
     }
     if (this.status !== "playing") return;
 
-    this.clearPendingDelay();
-    this.clearPauseFadeTimer();
+    this.clearFade();
     this.stopSourceOnly();
-    this.fading = false;
-    this.fadingOut = false;
     this.startSource(target, 0);
   }
 
   stop() {
-    this.clearPendingDelay();
-    this.clearPauseFadeTimer();
+    this.clearFade();
     this.stopSourceOnly();
     this.resetVolumeEnvelope();
     this.status = "stopped";
     this.pausedAtSec = 0;
-    this.fading = false;
-    this.fadingOut = false;
   }
 
   togglePlayStop(fadeInMs = 0) {
@@ -425,65 +387,47 @@ class CuePlayback {
    * source and ramps it back up instead of restarting, so a quick double-press
    * makes no click. */
   pause(fadeOutMs = 0) {
-    // Still waiting out its delay: nothing is sounding yet, so ending it means
-    // calling the start off. Otherwise the pending start fires later anyway.
-    if (this.waitingForDelay) {
-      this.stop();
-      return;
-    }
     if (this.status !== "playing" || !this.sourceNode) return;
     const ms = Math.max(0, fadeOutMs);
     this.status = "paused";
-    this.clearPendingDelay();
 
     if (ms === 0) {
+      this.clearFade();
       this.pausedAtSec = this.livePositionSec();
       this.stopSourceOnly();
-      this.fading = false;
-      this.fadingOut = false;
       return;
     }
 
-    this.fading = true;
-    this.fadingOut = true;
-    this.rampGainDb(gainToDb(this.gainNode.gain.value), MUTE_FLOOR_DB, ms);
-
     const source = this.sourceNode;
-    this.clearPauseFadeTimer();
-    this.pauseFadeTimer = window.setTimeout(() => {
-      this.pauseFadeTimer = null;
-      this.fading = false;
-      this.fadingOut = false;
+    this.beginFade("out", gainToDb(this.gainNode.gain.value), MUTE_FLOOR_DB, ms, () => {
       // Only follow through if nothing (a resume, a fresh play) has since
       // taken this source or moved the cue off "paused".
       if (this.sourceNode === source && this.status === "paused") {
         this.pausedAtSec = this.livePositionSec();
         this.stopSourceOnly();
       }
-    }, ms);
+    });
   }
 
   resume(fadeInMs = 0) {
     if (this.status !== "paused") return;
-    this.clearPauseFadeTimer();
     const ms = Math.max(0, fadeInMs);
 
+    // A non-looping source can run out a moment before its ended event is
+    // delivered; ramping that one up would report a resume and stay silent.
+    if (this.sourceNode && !this.cue.loop && this.livePositionSec() >= this.trimBounds().outSec - 0.01) {
+      this.stopSourceOnly();
+      this.pausedAtSec = this.trimBounds().outSec;
+    }
+
     if (this.sourceNode) {
-      // Still ringing out from an in-progress pause fade: ramp the same
-      // source back up rather than restarting it from pausedAtSec.
-      const fromDb = gainToDb(this.gainNode.gain.value);
-      if (ms > 0) {
-        this.fading = true;
-        this.rampGainDb(fromDb, this.cue.volumeDb, ms);
-        window.setTimeout(() => {
-          this.fading = false;
-        }, ms);
-      } else {
-        this.rampGainDb(fromDb, this.cue.volumeDb, 0);
-      }
-      this.fadingOut = false;
+      // Still ringing out from an in-progress pause fade (S8): ramp the same
+      // source back up from the level it has reached right now, rather than
+      // restarting it from pausedAtSec.
+      this.beginFade("in", gainToDb(this.gainNode.gain.value), this.cue.volumeDb, ms);
       this.status = "playing";
     } else {
+      this.clearFade();
       // A pause that landed on the end has nothing left to resume: starting a
       // zero-length remainder just ends instantly, which reads as the play
       // button doing nothing at all. Short cues hit this constantly — a
@@ -507,10 +451,8 @@ class CuePlayback {
       // Restart the held source rather than resume(): resuming ramps up from
       // whatever gain the pause left behind, which for an instant pause is
       // already full volume — no fade would be heard at all.
-      this.clearPauseFadeTimer();
+      this.clearFade();
       this.stopSourceOnly();
-      this.fading = false;
-      this.fadingOut = false;
       const { inSec, outSec } = this.trimBounds();
       this.startSource(this.pausedAtSec >= outSec - 0.05 ? inSec : this.pausedAtSec, fadeInMs);
       return;
@@ -518,39 +460,60 @@ class CuePlayback {
     this.play(fadeInMs);
   }
 
-  fadeOut(fadeOutMs: number) {
-    // As in pause(): a cue still in its delay has nothing to fade.
-    if (this.waitingForDelay) {
+  /**
+   * Silence this cue over `ms` and leave it waiting at the top (the panic stop).
+   * Anything still audible fades from the level it is at — including a cue on
+   * its way to a pause (S8), which is then forgotten like any other pause. A
+   * cue already silent just stops.
+   */
+  fadeToStop(ms: number) {
+    if (ms <= 0 || !this.sourceNode) {
       this.stop();
       return;
     }
-    if (this.status !== "playing" || !this.sourceNode) return;
-    this.fading = true;
-    this.fadingOut = true;
-    const ms = Math.max(0, fadeOutMs);
-    this.rampGainDb(gainToDb(this.gainNode.gain.value), MUTE_FLOOR_DB, ms);
-    const source = this.sourceNode;
-    window.setTimeout(() => {
-      // Bail entirely if this cue has been re-triggered since: the fade belongs
-      // to a source that's already gone, and clearing `fading` here would
-      // release the guard protecting the new playback's own fade-in.
-      if (this.sourceNode !== source) return;
-      this.fading = false;
-      this.stop();
-    }, ms);
+    // Mid panic-fade it reads and behaves as S7: a press starts it afresh.
+    this.status = "playing";
+    this.fadeOut(ms);
   }
 
+  fadeOut(fadeOutMs: number) {
+    if (this.status !== "playing" || !this.sourceNode) return;
+    const source = this.sourceNode;
+    // Starts from the level right now, so a press during a fade-in (S5) fades
+    // out from wherever the fade-in had got to.
+    this.beginFade("out", gainToDb(this.gainNode.gain.value), MUTE_FLOOR_DB, Math.max(0, fadeOutMs), () => {
+      if (this.sourceNode === source) this.stop();
+    });
+  }
+
+  /**
+   * Let go of the current source without a click. It is taken off the shared
+   * gain at the level it was sounding and ramped out over a few ms on its own:
+   * cut off mid-waveform it clicks, and left on the shared gain it would be
+   * cut anyway by whatever comes next — a restart drops that gain to silence
+   * at once to fade the new source in.
+   */
   private stopSourceOnly() {
-    if (this.sourceNode) {
-      const s = this.sourceNode;
-      s.onended = null;
-      try {
-        s.stop();
-      } catch {
-        // already stopped
-      }
+    const s = this.sourceNode;
+    const voice = this.voiceNode;
+    if (!s || !voice) return;
+    this.sourceNode = null;
+    this.voiceNode = null;
+    // The level it was actually sounding at includes the cue's level ride, and
+    // it is released past that node: stop() puts the ride back to 0 dB at once,
+    // which would otherwise jump a ridden-down cue up for these last ms (C2).
+    const levelDb = gainToDb(this.gainNode.gain.value * this.envelopeGainNode.gain.value);
+    voice.disconnect();
+    voice.connect(this.duckGainNode);
+    rampParamDb(this.ctx, voice.gain, levelDb, MUTE_FLOOR_DB, RELEASE_MS);
+    s.onended = () => {
       s.disconnect();
-      this.sourceNode = null;
+      voice.disconnect();
+    };
+    try {
+      s.stop(this.ctx.currentTime + RELEASE_MS / 1000);
+    } catch {
+      // already stopped
     }
   }
 
@@ -566,7 +529,7 @@ class CuePlayback {
     const { inSec, outSec } = this.trimBounds();
     if (this.ctx.currentTime < this.playbackStartCtxTime) return this.playbackStartOffsetSec;
     const elapsed = this.ctx.currentTime - this.playbackStartCtxTime;
-    if (this.cue.loop && !this.loopReleased) {
+    if (this.cue.loop) {
       // A native loop always wraps to the same loopStart regardless of where
       // this particular playback began (see startSource) — so the first pass
       // runs from playbackStartOffsetSec to loopStart (the "intro", possibly
@@ -583,13 +546,13 @@ class CuePlayback {
 
   currentPositionSec(): number {
     if (this.status === "playing") return this.livePositionSec();
-    if (this.status === "paused") return this.pausedAtSec;
+    // Still sounding on its way to the pause (S8): report where the audio is.
+    if (this.status === "paused") return this.sourceNode ? this.livePositionSec() : this.pausedAtSec;
     return this.trimBounds().inSec;
   }
 
   dispose() {
-    this.clearPendingDelay();
-    this.clearPauseFadeTimer();
+    this.clearFade();
     this.stopSourceOnly();
     this.gainNode.disconnect();
     this.envelopeGainNode.disconnect();
@@ -600,6 +563,11 @@ class CuePlayback {
 export class AudioEngine {
   private ctx: AudioContext;
   private masterGain: GainNode;
+  /** 「下げる」. Its own stage after the master, so it lowers everything — new
+      cues included — by the same 12 dB on top of any ducking, and the master
+      knob's value is left as the operator set it. */
+  private lowerGain: GainNode;
+  private lowered = false;
   private players = new Map<string, CuePlayback>();
   private buffers = new Map<string, AudioBuffer>();
   private progressListeners = new Set<ProgressListener>();
@@ -607,33 +575,53 @@ export class AudioEngine {
 
   /** cueId -> its duck amount, for every duck-enabled cue currently playing. */
   private activeDuckers = new Map<string, number>();
-  /** Operator-held duck over everything; 0 when the button isn't down. */
-  private manualDuckDb = 0;
-
-  /**
-   * Audition playback for the waveform editor — click anywhere to hear that
-   * point. Deliberately isolated from CuePlayback (its own source/gain,
-   * ignores trim/loop/fade/duck entirely) so scrubbing around while picking a
-   * trim point can never perturb the real per-cue playback state machine.
-   */
-  private previewGain: GainNode;
-  private previewSource: AudioBufferSourceNode | null = null;
-  private previewStartCtxTime = 0;
-  private previewStartOffsetSec = 0;
-  private previewCueId: string | null = null;
-  private previewLoop: { start: number; end: number } | null = null;
 
   constructor() {
     this.ctx = new AudioContext();
     this.masterGain = this.ctx.createGain();
-    this.masterGain.connect(this.ctx.destination);
-    this.previewGain = this.ctx.createGain();
-    this.previewGain.connect(this.masterGain);
+    this.lowerGain = this.ctx.createGain();
+    this.masterGain.connect(this.lowerGain);
+    this.lowerGain.connect(this.ctx.destination);
     this.startProgressLoop();
   }
 
   async resume() {
     if (this.ctx.state === "suspended") await this.ctx.resume();
+  }
+
+  /** Whether sound actually comes out right now. */
+  isRunning(): boolean {
+    return this.ctx.state === "running";
+  }
+
+  /**
+   * Wake the audio output for a press, but give up after `timeoutMs`: a press
+   * the operator made must sound now or not at all, never later by itself
+   * once the output finally comes back (05-12).
+   */
+  async ensureRunning(timeoutMs = 200): Promise<boolean> {
+    if (this.isRunning()) return true;
+    const deadline = performance.now() + timeoutMs;
+    await Promise.race([
+      this.ctx.resume().catch(() => undefined),
+      new Promise((resolve) => window.setTimeout(resolve, timeoutMs)),
+    ]);
+    // Judged by the clock, not by which promise won: a busy main thread can
+    // deliver the timeout late, after the output has come back.
+    return this.isRunning() && performance.now() <= deadline;
+  }
+
+  /** 「下げる」 on or off: 12 dB down over 0.7 s, back over 0.5 s, from wherever
+      the level is now (so flipping it mid-ramp does not jump). */
+  setLowered(on: boolean) {
+    if (on === this.lowered) return;
+    this.lowered = on;
+    const from = gainToDb(this.lowerGain.gain.value);
+    rampParamDb(this.ctx, this.lowerGain.gain, from, on ? LOWER_DB : 0, on ? LOWER_DOWN_MS : LOWER_UP_MS);
+  }
+
+  isLowered(): boolean {
+    return this.lowered;
   }
 
   setMasterVolumeDb(db: number) {
@@ -763,144 +751,77 @@ export class AudioEngine {
   }
 
   /** Run the cue's independent start/end settings from one pad press. */
-  triggerCue(cue: Cue) {
+  triggerCue(cue: Cue): TriggerResult {
     const player = this.getOrCreatePlayer(cue);
-    if (!player) return;
+    if (!player) return "noBuffer";
     if (player.status === "paused") {
+      // Coming back is a switch too: whatever other 切替 cue took over ends.
+      this.endOtherSwitchCues(cue);
       // The "in" direction, so it takes the cue's fade-IN seconds — 0 by
       // default, which is why a press brings a held cue straight back.
       player.resume(resumeFadeMs(cue));
-      return;
+      return "resumed";
     }
     if (player.status === "playing") {
-      // Waiting in a vamp? Then the press is the cue to go on, not to end —
-      // the loop plays out the pass it is on and runs into the rest of the
-      // take. Ending it is what the *next* press does, as usual.
-      if (player.isVamping()) {
-        player.releaseLoop();
-        return;
-      }
       // Already on its way out? Then the press means "play it", not "end it
       // again" — re-fading a dying cue just runs it to silence and reads as a
       // dead button. Common on SEs, which usually end on a fade.
-      if (player.fadingOut) this.startCue(cue);
-      else this.endCue(cue);
-      return;
+      if (player.fadingOut) {
+        this.startCue(cue);
+        return "restarted";
+      }
+      this.endCue(cue);
+      return "ended";
     }
     this.startCue(cue);
+    return "started";
   }
 
   /**
-   * Swap which "切替" cue is sounding. Only other cues set to 切替 are stopped,
+   * Swap which "切替" cue is sounding. Only other cues set to 切替 are ended,
    * so a looping ambience on a plain play/stop pad keeps running underneath.
-   * Each side uses its own fade time, so 0s gives a hard cut and non-zero
-   * values give a crossfade without any extra setting.
+   * Each one ends the way it is set to end — stop, fade out, or pause (2026-12-02,
+   * 未決 7) — so 0 s gives a hard cut and a fade gives a crossfade without any
+   * extra setting. One already on its way out is left to finish.
    */
   private startCue(cue: Cue) {
-    for (const [id, player] of this.players) {
-      if (id === cue.id) continue;
-      if (cue.startAction !== "switch" || player.cue.startAction !== "switch" || player.status !== "playing") continue;
-      this.endCue(player.cue, true);
-    }
+    this.endOtherSwitchCues(cue);
     const player = this.getOrCreatePlayer(cue);
     if (cue.startAction === "fade") player?.play(cue.fadeInMs);
     else player?.play();
   }
 
+  private endOtherSwitchCues(cue: Cue) {
+    if (cue.startAction !== "switch") return;
+    for (const [id, player] of this.players) {
+      if (id === cue.id) continue;
+      if (player.cue.startAction !== "switch" || player.status !== "playing" || player.fadingOut) continue;
+      this.endCue(player.cue);
+    }
+  }
+
   /** Press once to start, press again to pause, press again to resume in place. */
-  endCue(cue: Cue, switching = false) {
+  endCue(cue: Cue) {
     const player = this.players.get(cue.id);
     if (!player || player.status !== "playing") return;
     if (cue.endAction === "fade" && cue.fadeOutMs > 0) player.fadeOut(cue.fadeOutMs);
-    else if (cue.endAction === "pause" && !switching) player.pause(pauseFadeMs(cue));
+    else if (cue.endAction === "pause") player.pause(pauseFadeMs(cue));
     else player.stop();
   }
 
   /** End one cue the way that cue is configured to end. */
   stopCue(cue: Cue) {
     this.endCue(cue);
-    return;
-    /*
-    const player = this.players.get(cue.id);
-    if (!player || player.status !== "playing") return;
-    // Mirror what pressing this cue's pad again would do. A 再生/停止 cue must
-    // stop dead even though it carries a fade time for other uses.
-    if (cue.endAction === "stop" || cue.fadeOutMs <= 0) player.stop();
-    else player.fadeOut(cue.fadeOutMs);
-    */
-  }
-
-  stopAll() {
-    for (const player of this.players.values()) player.stop();
   }
 
   /**
-   * Play a cue's decoded buffer from an arbitrary point, ignoring trim — for
-   * scrubbing to find a position, or auditioning a loop range, not the real
-   * show. `loopRange`, if given, repeats [start, end) forever instead of
-   * playing straight through to the end of the file.
+   * Stop everything. With `fadeMs` (0.5 s on the show screen), whatever is
+   * sounding fades from its current level instead of cutting dead. Each fade
+   * belongs to the source it started on, so a cue pressed again during it
+   * plays normally and is not caught by the stop.
    */
-  previewFrom(cueId: string, positionSec: number, volumeDb: number, loopRange?: { start: number; end: number }) {
-    const buffer = this.buffers.get(cueId);
-    if (!buffer) return;
-    this.stopPreview();
-
-    const source = this.ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(this.previewGain);
-    if (loopRange) {
-      source.loop = true;
-      source.loopStart = Math.max(0, Math.min(loopRange.start, buffer.duration - 0.05));
-      source.loopEnd = Math.max(source.loopStart + 0.05, Math.min(loopRange.end, buffer.duration));
-    }
-    source.onended = () => {
-      if (this.previewSource === source) {
-        this.previewSource = null;
-        this.previewCueId = null;
-      }
-    };
-
-    const now = this.ctx.currentTime;
-    this.previewGain.gain.cancelScheduledValues(now);
-    this.previewGain.gain.setValueAtTime(dbToGain(volumeDb), now);
-
-    const offset = Math.max(0, Math.min(positionSec, buffer.duration - 0.01));
-    source.start(now, offset);
-
-    this.previewSource = source;
-    this.previewStartCtxTime = now;
-    this.previewStartOffsetSec = offset;
-    this.previewCueId = cueId;
-    this.previewLoop = loopRange ?? null;
-  }
-
-  stopPreview() {
-    if (!this.previewSource) return;
-    const s = this.previewSource;
-    s.onended = null;
-    try {
-      s.stop();
-    } catch {
-      // already stopped
-    }
-    s.disconnect();
-    this.previewSource = null;
-    this.previewCueId = null;
-    this.previewLoop = null;
-  }
-
-  /** Null when nothing is previewing, or when the caller asks for a different cue's preview. */
-  getPreviewPositionSec(cueId: string): number | null {
-    if (!this.previewSource || this.previewCueId !== cueId) return null;
-    const elapsed = this.ctx.currentTime - this.previewStartCtxTime;
-    if (this.previewLoop) {
-      const { start, end } = this.previewLoop;
-      const introSpan = start - this.previewStartOffsetSec;
-      if (elapsed < introSpan) return this.previewStartOffsetSec + elapsed;
-      const span = end - start;
-      return start + ((elapsed - introSpan) % span);
-    }
-    return this.previewStartOffsetSec + elapsed;
+  stopAll(fadeMs = 0) {
+    for (const player of this.players.values()) player.fadeToStop(fadeMs);
   }
 
   removeCue(cueId: string) {
@@ -977,7 +898,7 @@ export class AudioEngine {
         // registered state, not the status edge, is also what lets a duck go
         // when 他を下げる is switched off while the cue is sounding — checking
         // the flag only at the edge left the others ducked for good.
-        const shouldDuck = player.cue.duckOthers && player.status === "playing" && !player.waitingForDelay;
+        const shouldDuck = player.cue.duckOthers && player.status === "playing";
         const registered = this.activeDuckers.get(cueId);
         if (shouldDuck && registered !== player.cue.duckAmountDb) {
           this.activeDuckers.set(cueId, player.cue.duckAmountDb);
@@ -986,15 +907,13 @@ export class AudioEngine {
           this.activeDuckers.delete(cueId);
           duckingChanged = true;
         }
-        player.autoReleaseIfCounted();
         player.syncVolumeEnvelope();
 
         const progress: CueProgress = {
           status: player.status,
           positionSec: player.currentPositionSec(),
+          fadingIn: player.fadingIn,
           fadingOut: player.fadingOut,
-          vamping: player.isVamping(),
-          loopPass: player.loopPassCount(),
         };
         for (const listener of this.progressListeners) listener(cueId, progress);
       }
@@ -1004,26 +923,14 @@ export class AudioEngine {
   }
 
   /**
-   * Hold-to-duck everything that's sounding, for talking over the show without
-   * touching any cue's saved volume. Rides the same duck node as the automatic
-   * ducking below, so it never fights the fade automation on the main gain.
-   */
-  setManualDuckDb(db: number, rampMs?: number) {
-    this.manualDuckDb = Math.min(0, db);
-    this.applyDucking(rampMs);
-  }
-
-  /**
-   * How far one cue is currently ducked. The automatic duck spares whichever
-   * cue is doing the ducking (it shouldn't dip itself), but the manual duck is
-   * an operator lowering the room and applies to everything. As everywhere else
-   * here, the strongest duck wins rather than the two stacking.
+   * How far one cue is currently ducked. The duck spares whichever cue is doing
+   * the ducking (it shouldn't dip itself); the strongest active duck wins. The
+   * show's "下げる" is a separate stage after the master (setLowered).
    */
   private duckDbFor(cueId: string): number {
     let attenuation = 0;
     for (const amount of this.activeDuckers.values()) attenuation = Math.min(attenuation, amount);
-    const automatic = this.activeDuckers.has(cueId) ? 0 : attenuation;
-    return Math.min(automatic, this.manualDuckDb);
+    return this.activeDuckers.has(cueId) ? 0 : attenuation;
   }
 
   /** The strongest active duck wins; every non-ducking cue dips to match. */

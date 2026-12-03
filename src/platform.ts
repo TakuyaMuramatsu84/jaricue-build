@@ -49,7 +49,9 @@ export async function copyFileTo(from: string, to: string): Promise<void> {
  * where `exportSheetWithAudio` (below) puts copies when bundling a sheet
  * for sharing.
  */
-export async function resolveCueAudioPath(
+export const resolveCueAudioPath = resolveSheetAssetPath;
+
+export async function resolveSheetAssetPath(
   originalPath: string,
   fileName: string,
   sheetDir: string | null,
@@ -82,6 +84,35 @@ export async function pickAudioFiles(multiple = true): Promise<string[]> {
     return Array.isArray(result) ? result : [result];
   }
   return [];
+}
+
+export async function pickScriptPdf(): Promise<{ path: string; file?: File } | null> {
+  if (isTauri) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const path = await open({ filters: [{ name: "PDF", extensions: ["pdf"] }] });
+    return typeof path === "string" ? { path } : null;
+  }
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".pdf,application/pdf";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      resolve(file ? { path: file.name, file } : null);
+    };
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
+
+export async function readScriptPdf(path: string, sheetPath: string | null): Promise<Uint8Array | null> {
+  if (!isTauri) return null;
+  const fileName = path.split(/[\\/]/).pop() ?? "";
+  const sheetDir = sheetPath ? await dirnamePath(sheetPath) : null;
+  const resolved = await resolveSheetAssetPath(path, fileName, sheetDir);
+  // Use the filesystem check directly so permission errors reach the caller.
+  const { exists, readFile } = await import("@tauri-apps/plugin-fs");
+  return await exists(resolved) ? readFile(resolved) : null;
 }
 
 export async function pickSheetToOpen(): Promise<string | null> {
@@ -123,12 +154,8 @@ export async function writeSheetText(path: string, text: string): Promise<void> 
   console.info("browser-mode: would save sheet to", path, text.length, "bytes");
 }
 
-export async function setAlwaysOnTop(value: boolean): Promise<void> {
-  if (isTauri) {
-    const { getCurrentWindow } = await import("@tauri-apps/api/window");
-    await getCurrentWindow().setAlwaysOnTop(value);
-  }
-}
+// Compatibility for PadGrid until the old preview controls are removed.
+export async function setAlwaysOnTop(_value: boolean): Promise<void> {}
 
 /**
  * Blocks the window from closing while `isDirty()` is true, without a confirm
@@ -211,8 +238,15 @@ export async function checkForUpdate(): Promise<AvailableUpdate | null> {
   }
 }
 
-export type DragDropHandler = (paths: string[]) => void;
-export type DragStateHandler = (over: boolean) => void;
+/** A point in CSS pixels of the page (the same space as `clientX`/`clientY`). */
+export interface DropPoint {
+  x: number;
+  y: number;
+}
+/** `at` is where the files were let go, so a drop can land where it was aimed. */
+export type DragDropHandler = (paths: string[], at?: DropPoint) => void;
+/** `paths` comes with the first "over" of a drag (when the files enter the window); `at` follows the pointer. */
+export type DragStateHandler = (over: boolean, paths?: string[], at?: DropPoint) => void;
 
 export async function onFileDrop(
   onDrop: DragDropHandler,
@@ -220,11 +254,18 @@ export async function onFileDrop(
 ): Promise<() => void> {
   if (isTauri) {
     const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    // Tauri reports physical pixels; the page works in CSS pixels.
+    const toCss = (p: { x: number; y: number }): DropPoint => ({
+      x: p.x / window.devicePixelRatio,
+      y: p.y / window.devicePixelRatio,
+    });
     return getCurrentWebview().onDragDropEvent((event) => {
-      if (event.payload.type === "over") onDragState(true);
-      else if (event.payload.type === "drop") {
+      const e = event.payload;
+      if (e.type === "enter") onDragState(true, e.paths, toCss(e.position));
+      else if (e.type === "over") onDragState(true, undefined, toCss(e.position));
+      else if (e.type === "drop") {
         onDragState(false);
-        onDrop(event.payload.paths);
+        onDrop(e.paths, toCss(e.position));
       } else onDragState(false);
     });
   }

@@ -1,4 +1,4 @@
-import type { Cue } from "./types";
+import type { Cue, ScriptAttachment } from "./types";
 
 const KEY = "sound-cue-player:session";
 
@@ -7,6 +7,7 @@ export interface SavedSession {
   sheetName: string;
   sheetPath: string | null;
   savedAt: number;
+  script?: ScriptAttachment | null;
 }
 
 /**
@@ -16,11 +17,13 @@ export interface SavedSession {
  * sleeps, for instance — which previously wiped an unsaved sheet. This is a
  * recovery copy, not a substitute for saving to a .cuesheet file.
  */
-export function saveSession(session: Omit<SavedSession, "savedAt">): void {
+export function saveSession(session: Omit<SavedSession, "savedAt">): boolean {
   try {
     localStorage.setItem(KEY, JSON.stringify({ ...session, savedAt: Date.now() }));
+    return true;
   } catch (e) {
     console.error("Failed to store session", e);
+    return false;
   }
 }
 
@@ -30,6 +33,9 @@ export function loadSession(): SavedSession | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedSession;
     if (!Array.isArray(parsed.cues)) return null;
+    // A hand-edited or damaged copy can hold null (or other non-objects) in the
+    // list; reading c.no off one would throw out of the restore at start-up (C2).
+    parsed.cues = parsed.cues.filter((c) => c !== null && typeof c === "object");
     return parsed;
   } catch (e) {
     console.error("Failed to read session", e);
@@ -40,17 +46,15 @@ export function loadSession(): SavedSession | null {
 const SETTINGS_KEY = "sound-cue-player:settings";
 
 export interface SavedSettings {
-  padLayoutLabel?: string;
   /** Trigger pads straight from the keyboard instead of clicking them. */
   keyboardMode?: boolean;
   /** Shows the per-cue level-ride editor. Off by default; the rides
       themselves still play whether or not the editor is on show. */
   volumeEnvelopeEnabled?: boolean;
-  /** Hold-to-duck: off by default, so the pad screen stays as it was. */
-  duckHoldEnabled?: boolean;
-  duckHoldDb?: number;
-  duckHoldDownMs?: number;
-  duckHoldUpMs?: number;
+  refEnabled?: boolean;
+  scriptBrightness?: number;
+  darkMode?: boolean;
+  introSeen?: boolean;
 }
 
 /** Preferences that should survive a restart, unlike the sheet itself. */
@@ -66,7 +70,11 @@ export function saveSettings(patch: SavedSettings): void {
 export function loadSettings(): SavedSettings | null {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw ? (JSON.parse(raw) as SavedSettings) : null;
+    if (!raw) return null;
+    const settings = JSON.parse(raw) as SavedSettings | null;
+    if (!settings) return null;
+    const { keyboardMode, volumeEnvelopeEnabled, refEnabled, scriptBrightness, darkMode, introSeen } = settings;
+    return { keyboardMode, volumeEnvelopeEnabled, refEnabled, scriptBrightness, darkMode, introSeen };
   } catch {
     return null;
   }
