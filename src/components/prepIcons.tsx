@@ -95,7 +95,18 @@ function buildSpring(response = 0.42, damping = 1): SpringCurve {
   const pts: number[] = [];
   for (let i = 0; i <= N; i++) pts.push(+x((T * i) / N).toFixed(4));
   pts[N] = 1;
-  return { easing: `linear(${pts.join(",")})`, duration: Math.round(T * 1000) };
+  // linear() の緩急は Safari 17.2 から。それより古い WebKit（macOS 13.0 など）では animate() が
+  // TypeError を投げて画面ごと消えるので、使えないときは近い cubic-bezier に替える。
+  const easing = supportsLinearEasing() ? `linear(${pts.join(",")})` : "cubic-bezier(.2, .9, .3, 1)";
+  return { easing, duration: Math.round(T * 1000) };
+}
+
+function supportsLinearEasing(): boolean {
+  try {
+    return typeof CSS !== "undefined" && CSS.supports("animation-timing-function", "linear(0, 1)");
+  } catch {
+    return false;
+  }
 }
 
 export const SPRING_SMOOTH = buildSpring(0.42, 1);
